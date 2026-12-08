@@ -1,0 +1,429 @@
+"""Exercise per-candidate positions through preparation, training and native inference."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from test_inference import save_tiny_qwen3
+
+
+class CandidateScoringTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        cache_env = patch.dict(
+            os.environ,
+            {"PUZUO_CACHE": "", "XDG_CACHE_HOME": str(self.root / "cache")},
+        )
+        cache_env.start()
+        self.addCleanup(cache_env.stop)
+        save_tiny_qwen3(self.root / "base")
+        self.model = self.root / "recipe"
+        self.model.mkdir()
+        self.recipe = self.model / "model.yaml"
+        self.output = self.root / "outputs/candidate-review"
+        from puzuo.core.catalog import BUNDLED_COMPONENTS
+
+        self.component_dir = self.root / "components"
+        copytree(BUNDLED_COMPONENTS, self.component_dir)
+        self.settings = {
+            "components": "../components",
+            "name": "candidate-review",
+            "output": "../outputs/candidate-review",
+            "backbone": {"path": "../base"},
+            "types": ["choice"],
+            "template": "independent",
+            "readout": "candidate-last",
+            "head": "candidate-linear",
+            "data": {
+                "train": "train.jsonl",
+                "choice_pair_fraction": 1.0,
+                "evaluation_pair_fraction": 1.0,
+                "shuffle_choice": True,
+            },
+            "training": {
+                "max_steps": 1,
+                "batch_size": 2,
+                "gradient_accumulation": 1,
+                "lora_rank": 2,
+                "choice_consistency_weight": 0.1,
+            },
+        }
+        self.request = {
+            "state": "The stockroom contains a red key.",
+            "questions": {
+                "two": {
+                    "type": "choice",
+                    "criteria": {"a": "red key", "b": "blue key"},
+                },
+                "three": {
+                    "type": "choice",
+                    "criteria": {"x": "red key", "y": "blue key", "z": "red key"},
+                },
+            },
+        }
+        self.targets = {"two": "a", "three": "z"}
+        self.write_recipe()
+        (self.model / "train.jsonl").write_text(
+            json.dumps({**self.request, "targets": self.targets}) + "\n"
+        )
+
+    def write_recipe(self):
+        self.recipe.write_text(json.dumps(self.settings))
+
+    def command(self, name, *args):
+        from puzuo.cli import main
+
+        with redirect_stdout(StringIO()) as output:
+            main([name, *map(str, args)])
+        return output.getvalue()
+
+    def test_anchors_keep_prompt_tokens_and_handle_255_candidates(self):
+        from puzuo.recipe.assembly import assemble
+        from puzuo.recipe.model_directory import load_model
+
+        candidate = assemble(
+            load_model(self.model).experiment, self.root / "base"
+        ).template
+        self.settings.update(readout="question-mean", head="linear")
+        self.write_recipe()
+        baseline = assemble(
+            load_model(self.model).experiment, self.root / "base"
+        ).template
+        wide = {
+            "type": "choice",
+            "criteria": {str(i): "same description" for i in range(255)},
+        }
+        a = candidate.render("Material", "wide", wide)
+        b = baseline.render("Material", "wide", wide)
+        self.assertEqual(a.input_ids, b.input_ids)
+        self.assertEqual(a.text, b.text)
+        self.assertEqual(a.candidate_positions, sorted(set(a.candidate_positions)))
+        self.assertEqual(len(a.candidate_positions), 255)
+
+    def test_candidate_end_accepts_tokenizer_merging_punctuation_with_newline(self):
+        from puzuo.core.templates import candidate_tokens
+
+        def encode(text, **kwargs):
+            self.assertEqual(text, "red.\nblue")
+            return {"input_ids": [5, 6, 7], "offset_mapping": [(0, 3), (3, 5), (5, 9)]}
+
+        text, ids, positions = candidate_tokens(
+            encode, "red.[mark:0]\nblue[mark:1]", "[mark:", ["left", "right"]
+        )
+        self.assertEqual((text, ids, positions), ("red.\nblue", [5, 6, 7], [1, 2]))
+
+    def test_candidate_linear_uses_only_the_weight_row_for_each_position(self):
+        import torch
+
+        from puzuo.core.heads import build_head
+        from puzuo.core.scoring import head_logits
+
+        head = build_head({"type": "linear", "bias": True}, 3, 4, "cpu")
+        features = torch.randn(2, 3, 3)
+        expected = head.module(features).diagonal(dim1=-2, dim2=-1)
+        actual = head_logits(head, features, candidate=True)
+        torch.testing.assert_close(actual, expected)
+        actual.sum().backward()
+        torch.testing.assert_close(head.module.weight.grad[:3], features.sum(dim=0))
+        torch.testing.assert_close(head.module.weight.grad[3], torch.zeros(3))
+        torch.testing.assert_close(
+            head.module.bias.grad, torch.tensor([2.0, 2.0, 2.0, 0.0])
+        )
+
+    def test_causal_candidate_heads_train_evaluate_and_export(self):
+        runs = []
+        for head_type, width in (("candidate-linear", 1), ("linear", 255)):
+            with self.subTest(head=head_type):
+                self.settings["head"] = head_type
+                self.write_recipe()
+                runs.append(self.verify_pipeline(width))
+        from puzuo.runs.snapshot import read_definition
+
+        self.assertEqual(
+            read_definition(runs[0])["prepared"], read_definition(runs[1])["prepared"]
+        )
+
+    def test_frozen_candidate_features_include_reordered_views(self):
+        self.settings["training"]["trainable"] = "head"
+        self.write_recipe()
+        run = self.verify_pipeline(1)
+        summary = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])
+        self.assertIs(summary["feature_cache_hit"], False)
+
+        def train_summary():
+            path = Path(self.command("train", self.model, "--device", "cpu").strip())
+            return json.loads((path / "metrics.jsonl").read_text().splitlines()[-1])
+
+        self.assertTrue(train_summary()["feature_cache_hit"])
+        template = self.component_dir / "templates/independent/independent.jinja"
+        before = json.loads(self.command("check", self.model, "--json"))["previews"][
+            "three"
+        ]
+        # Keep the prompt text identical while moving each invisible candidate marker.
+        template.write_text(
+            template.read_text().replace(
+                "{{ options_text }}",
+                (
+                    "{% for option in options %}{{ option.label }}.{{ candidate_end(option.key) }} "
+                    '{{ option.description | describe }}{% if not loop.last %}{{ "\n" }}{% endif %}{% endfor %}'
+                ),
+            )
+        )
+        after = json.loads(self.command("check", self.model, "--json"))["previews"][
+            "three"
+        ]
+        self.assertEqual(before["prompt"], after["prompt"])
+        self.assertNotEqual(before["candidate_positions"], after["candidate_positions"])
+        self.assertFalse(train_summary()["feature_cache_hit"])
+
+    def verify_pipeline(self, width):
+        from puzuo.data.prepared import read_prepared
+        from puzuo.inference import DecisionModel
+
+        from puzuo.runs.snapshot import read_definition, run_split
+
+        check = json.loads(self.command("check", self.model, "--json"))
+        self.assertTrue(check["ok"])
+        self.assertEqual(check["resolved"]["head_width"], width)
+        self.assertIn(
+            "readout.candidate_features", check["capabilities"]["readout"]["provides"]
+        )
+        self.assertIn(
+            "head.candidate_scores", check["capabilities"]["head"]["provides"]
+        )
+        self.assertEqual(
+            set(check["previews"]["three"]["candidate_positions"]), {"x", "y", "z"}
+        )
+
+        existing = set(self.output.glob("v[0-9]*"))
+        self.command("train", self.model, "--device", "cpu")
+        (directory,) = set(self.output.glob("v[0-9]*")) - existing
+        prepared = run_split(directory, read_definition(directory), "train")
+        _, rows = read_prepared(prepared)
+        self.assertEqual([len(row["candidate_positions"]) for row in rows], [2, 3])
+        for row in rows:
+            self.assertEqual(
+                len(row["choice_pair"]["candidate_positions"]), row["num_options"]
+            )
+        predictions_path = directory / "predictions.jsonl"
+        report = json.loads(
+            self.command(
+                "evaluate",
+                directory,
+                "--split",
+                "train",
+                "--batch-size",
+                2,
+                "--device",
+                "cpu",
+                "--predictions",
+                predictions_path,
+            )
+        )
+        self.assertEqual(report["choice_order"]["count"], 2)
+        predictions = [
+            json.loads(line) for line in predictions_path.read_text().splitlines()
+        ]
+        for item in predictions:
+            key = item["question_id"]
+            options = self.request["questions"][key]["criteria"]
+            self.assertEqual(item["line"], 1)
+            self.assertEqual(item["targets"], [self.targets[key]])
+            self.assertEqual(item["probabilities"].keys(), options.keys())
+            self.assertIn(item["reordered_prediction"], options)
+            self.assertEqual(
+                item["order_flipped"],
+                item["reordered_prediction"] != item["prediction"],
+            )
+        self.assertEqual(
+            report["choice_order"]["flip_rate"],
+            sum(item["order_flipped"] for item in predictions) / 2,
+        )
+        self.command("export", directory, "--device", "cpu")
+        model = DecisionModel(directory / "export", device="cpu")
+        self.assertEqual(model.head.weight.shape[0], width)
+        answers = model.predict(self.request)["answers"]
+        for key, question in self.request["questions"].items():
+            answer = answers[key]
+            self.assertIn(answer["choice"], question["criteria"])
+            self.assertEqual(
+                answer["probabilities"].keys(), question["criteria"].keys()
+            )
+            self.assertAlmostEqual(sum(answer["probabilities"].values()), 1.0, places=6)
+
+        return directory
+
+    def test_candidate_recipe_reports_all_conflicts_and_alternatives(self):
+        from puzuo.check import preview
+
+        self.settings["training"]["shared_prefix_training"] = True
+        self.settings["head"] = "mlp"
+        self.settings["backbone"]["attention"] = "prefix"
+        (self.component_dir / "templates/independent/plain.jinja").write_text(
+            "{# puzuo\nname: plain\n-#}{{ state }}"
+        )
+        self.settings["template"] = "plain"
+        self.write_recipe()
+        result = preview(self.model)
+        expected = {
+            "readout.packed",
+            "head.candidate_scores",
+            "readout.candidate_attention",
+            "readout.candidate_positions",
+        }
+        self.assertEqual({item["code"] for item in result["conflicts"]}, expected)
+        self.assertTrue(result["alternatives"])
+        self.assertNotIn(
+            {"backbone": {"attention": "causal"}},
+            [item["changes"] for item in result["alternatives"]],
+        )
+        self.assert_suggestions_pass(result)
+        for command in ("check", "train"):
+            with (
+                self.subTest(command=command),
+                redirect_stderr(StringIO()) as diagnostics,
+                self.assertRaises(SystemExit),
+            ):
+                self.command(command, self.model)
+            for code in expected:
+                self.assertIn(f"[{code}]", diagnostics.getvalue())
+
+    def assert_suggestions_pass(self, result):
+        from copy import deepcopy
+        from puzuo.check import preview
+
+        original = self.recipe.read_bytes()
+        try:
+            for item in result["alternatives"]:
+                actual = deepcopy(self.settings)
+                for key, value in item["changes"].items():
+                    if isinstance(value, dict) and isinstance(actual.get(key), dict):
+                        actual[key].update(value)
+                    else:
+                        actual[key] = value
+                self.recipe.write_text(json.dumps(actual))
+                report = preview(self.model)
+                self.assertTrue(report["ok"], (item, report["conflicts"]))
+        finally:
+            self.recipe.write_bytes(original)
+
+    def test_check_suppresses_a_suggested_validation_file_that_does_not_exist(self):
+        from puzuo.check import preview
+
+        self.settings["training"]["eval_steps"] = 1
+        self.write_recipe()
+        result = preview(self.model)
+        self.assertEqual(
+            [item["changes"] for item in result["alternatives"]],
+            [{"training": {"eval_steps": None}}],
+        )
+        self.assert_suggestions_pass(result)
+
+    def test_joint_candidate_head_offers_working_layout_and_head_repairs(self):
+        from puzuo.check import preview
+
+        self.settings.update(
+            question_layout="joint",
+            template="joint",
+            readout="question-anchor",
+            data={"train": "train.jsonl"},
+            training={"max_steps": 1},
+        )
+        self.write_recipe()
+        original = self.recipe.read_bytes()
+        result = preview(self.model)
+        self.assertEqual(self.recipe.read_bytes(), original)
+        edits = [item["changes"] for item in result["alternatives"]]
+        self.assertEqual(edits[0], {"head": "linear"})
+        self.assertTrue(
+            any(change.get("question_layout") == "independent" for change in edits)
+        )
+        self.assert_suggestions_pass(result)
+
+    def test_candidate_template_capability_requires_a_call_and_checks_real_samples(
+        self,
+    ):
+        from puzuo.check import preview
+
+        path = self.component_dir / "templates/independent/candidate.jinja"
+        self.settings["template"] = "candidate"
+        self.write_recipe()
+        path.write_text(
+            "{# puzuo\nname: candidate\n-#}{{ state }} {# candidate_end(option.key) #}"
+        )
+        result = preview(self.model)
+        self.assertEqual(result["conflicts"][0]["code"], "readout.candidate_positions")
+        self.assertNotIn(
+            "template.candidate_positions",
+            result["capabilities"]["template"]["provides"],
+        )
+
+        path.write_text(
+            "{# puzuo\nname: candidate\n-#}{{ state }}{% if false %}{{ candidate_end('unused') }}{% endif %}"
+        )
+        sample = self.root / "request.json"
+        sample.write_text(json.dumps(self.request))
+        result = preview(self.model, sample)
+        self.assertEqual(result["conflicts"][0]["code"], "readout.candidate_positions")
+        self.assertIn("question 'two'", result["conflicts"][0]["message"])
+        self.assertIn(
+            "template.candidate_positions",
+            result["capabilities"]["template"]["provides"],
+        )
+
+        (self.model / "train.jsonl").write_text(
+            "\n" + json.dumps({**self.request, "targets": self.targets}) + "\n"
+        )
+        for command in ("check", "train"):
+            with (
+                self.subTest(command=command),
+                redirect_stderr(StringIO()) as diagnostics,
+                self.assertRaises(SystemExit),
+            ):
+                self.command(command, self.model)
+            message = diagnostics.getvalue()
+            self.assertIn("[readout.candidate_positions]", message)
+            self.assertIn("train.jsonl:2: question 'two'", message)
+            self.assertIn("template: independent", message)
+
+    def test_training_parameters_are_validated_at_each_entry_point(self):
+        self.settings["training"]["epochs"] = 0
+        self.write_recipe()
+        for command in ("check", "train"):
+            with (
+                self.subTest(command=command),
+                redirect_stderr(StringIO()) as diagnostics,
+                self.assertRaises(SystemExit),
+            ):
+                self.command(command, self.model)
+            self.assertIn(
+                "[training.epochs] training.epochs must be a positive integer",
+                diagnostics.getvalue(),
+            )
+
+    def test_candidate_tokenizer_without_offsets_reports_a_conflict(self):
+        from transformers import AutoTokenizer
+
+        from puzuo.check import preview
+
+        tokenizer = Mock(wraps=AutoTokenizer.from_pretrained(self.root / "base"))
+        tokenizer.is_fast = False
+        with patch.object(AutoTokenizer, "from_pretrained", return_value=tokenizer):
+            result = preview(self.model)
+        self.assertEqual(
+            [item["code"] for item in result["conflicts"]],
+            ["readout.candidate_tokenizer"],
+        )
+        self.assertEqual(result["conflicts"][0]["missing"], ["template.token_offsets"])
+        self.assertEqual(
+            result["alternatives"][0]["changes"],
+            {"readout": "question-mean", "head": "linear"},
+        )

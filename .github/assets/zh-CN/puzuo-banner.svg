@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="292" viewBox="0 0 960 292" xml:lang="zh-CN" role="img" aria-labelledby="title desc">
+  <title id="title">铺作 · 面向文本决策模型的灵活组装与加速训练框架</title>
+  <desc id="desc">框架适配的主干和题型，与项目选择的模板、答案代号、读出和评分头，通过 model.yaml 组合为一个决策模型。</desc>
+  <style>text { font-family: Inter, "Helvetica Neue", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }</style>
+  <rect width="960" height="292" rx="12" fill="#f7f9f6"/>
+  <path id="logo" transform="translate(34 24) scale(.72)" fill="#446A58" fill-rule="evenodd" d="M12 24h18v8h36v-8h18v18H72v14H59v18H37V56H24V42H12z M42 42h12v10H42z"/>
+  <text x="112" y="76" font-size="32" font-weight="600" fill="#192e28" text-anchor="start" letter-spacing="-0.65">铺作 Puzuo</text>
+  <text x="42" y="153" font-size="44" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="-0.6">文本决策模型</text>
+  <text x="42" y="204" font-size="44" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="-0.6">组装与训练框架</text>
+  <text x="44" y="254" font-size="19" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">训练时共享材料前缀，训练后导出独立模型。</text>
+  <text x="485" y="57" font-size="22" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">model.yaml</text>
+  <path d="M605 51H914" fill="none" stroke="#cedbd2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M485 79H916V150H705V163H677V150H485Z" fill="#dceade" stroke="none" stroke-width="0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M485 155H672V168H710V155H916V247H485Z" fill="#e7ece8" stroke="none" stroke-width="0" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="507" y="105" font-size="16" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">框架支持</text>
+  <text x="507" y="136" font-size="23" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">主干  /  题型</text>
+  <text x="507" y="195" font-size="16" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">项目可扩展组件</text>
+  <text x="507" y="226" font-size="21" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">模板  /  答案代号  /  读出  /  评分头</text>
+</svg>

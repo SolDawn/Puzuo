@@ -1,0 +1,11 @@
+include LICENSE CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md README.zh-CN.md
+include .github/ci-constraints.txt
+recursive-include docs *.md
+include .github/assets/puzuo-logo.svg .github/assets/puzuo-banner.svg
+include .github/assets/puzuo-assembly.svg .github/assets/puzuo-compose.svg .github/assets/puzuo-data.svg .github/assets/puzuo-workflow.svg
+include .github/assets/puzuo-inference.svg .github/assets/puzuo-extension.svg
+include .github/assets/zh-CN/*.svg
+include recipes/example/model.yaml recipes/example/request.json
+include data/example/train.jsonl data/example/validation.jsonl
+recursive-include tests *.py
+include recipes/example/components/heads/example_tanh.py

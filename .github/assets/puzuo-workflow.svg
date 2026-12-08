@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="257" viewBox="0 0 960 257" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">One checkpoint for evaluation and export</title>
+  <desc id="desc">Training reads a recipe and labeled data. Evaluation reads the checkpoint for metrics. Export merges the checkpoint for inference.</desc>
+  <style>text { font-family: Inter, "Helvetica Neue", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }</style>
+  <rect width="960" height="257" rx="12" fill="#f7f9f6"/>
+  <text x="40" y="50" font-size="30" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">From training to deployment</text>
+  <path d="M67 134H870" fill="none" stroke="#346a54" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M393 134C440 134 441 206 496 206h104" fill="none" stroke="#346a54" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="50" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">Recipe + data</text>
+  <circle cx="68" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
+  <text x="50" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">YAML + JSONL</text>
+  <text x="360" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="middle" letter-spacing="0">Train</text>
+  <circle cx="360" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
+  <circle cx="360" cy="134" r="4" fill="#346a54" stroke="none" stroke-width="1"/>
+  <text x="360" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">Checkpoint</text>
+  <text x="604" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="middle" letter-spacing="0">Export</text>
+  <circle cx="604" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
+  <text x="604" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">export/</text>
+  <text x="864" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="middle" letter-spacing="0">Infer</text>
+  <circle cx="864" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
+  <text x="864" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">JSON answers</text>
+  <circle cx="600" cy="206" r="6" fill="#346a54" stroke="none" stroke-width="1"/>
+  <text x="620" y="212" font-size="20" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">Evaluate</text>
+  <text x="620" y="237" font-size="16" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">Validation metrics</text>
+</svg>

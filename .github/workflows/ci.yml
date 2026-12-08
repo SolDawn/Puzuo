@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.python-version }}, ${{ matrix.dependencies }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {python-version: "3.10", dependencies: locked}
+          - {python-version: "3.12", dependencies: locked}
+          - {python-version: "3.12", dependencies: latest}
+    env:
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "2"
+      PIP_CONSTRAINT: ${{ matrix.dependencies == 'locked' && format('{0}/.github/ci-constraints.txt', github.workspace) || '' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Build wheel and source distribution on the runner
+        run: |
+          python -m pip install "build>=1.2" "setuptools>=77" wheel
+          python -m build --no-isolation
+      - name: Verify the public recipe and data in the source distribution
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from tarfile import open
+
+          (source,) = Path("dist").glob("*.tar.gz")
+          with open(source) as archive:
+              files = {entry.name.partition("/")[2] for entry in archive if entry.isfile()}
+
+          expected = {
+              "data/example/train.jsonl",
+              "data/example/validation.jsonl",
+              "recipes/example/components/heads/example_tanh.py",
+              "recipes/example/model.yaml",
+              "recipes/example/request.json",
+          }
+          actual = {path for path in files if path.startswith(("data/", "recipes/"))}
+          if missing := expected - actual:
+              raise SystemExit(f"Missing walkthrough files: {sorted(missing)}")
+          if unexpected := actual - expected:
+              raise SystemExit(f"Found {len(unexpected)} unexpected data or recipe files")
+          PY
+      - name: Install Puzuo with CPU PyTorch and verify the packaged CLI
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.11.0,<2.12'
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          python -I "$GITHUB_WORKSPACE/.github/tests/test_installed_wheel.py"
+      - name: Install development tools
+        run: |
+          wheels=(dist/*.whl)
+          python -m pip install "${wheels[0]}[dev]"
+          python -m pip check
+      - name: Lint and check the component contracts
+        if: matrix.dependencies == 'locked'
+        run: |
+          python -m ruff check .
+          python -m ruff format --check .
+          python -m mypy
+      - name: Run tests and the offline component matrix
+        env:
+          COVERAGE_RCFILE: ${{ github.workspace }}/pyproject.toml
+        run: |
+          cd "$RUNNER_TEMP"
+          puzuo --help
+          python -m coverage run -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+          python -m coverage report

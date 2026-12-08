@@ -1,0 +1,14 @@
+class {{ class_name }}:
+    interface_version = 1
+
+    def validate(self, options):
+        if options:
+            raise ValueError("{{ name }} takes no options")
+
+    def build(self, input_size, output_size, options):
+        from torch import nn
+
+        return nn.Linear(input_size, output_size)
+
+
+COMPONENTS = { {{- name | tojson }}: {{ class_name }}}

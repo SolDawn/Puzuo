@@ -1,0 +1,37 @@
+{# puzuo
+name: independent
+material_separator: "<material_end>"
+score_anchor:
+  default: "<|fim_suffix|>"
+  llama: "<|reserved_special_token_0|>"
+  bert: "[SEP]"
+  mistral: "</s>"
+  phi3: "<|endoftext|>"
+  gemma3_text: "<eos>"
+-#}
+{% macro question_body() -%}
+Material:
+{{ material_text }}
+<material_end>
+
+Question:
+{% if candidate %}Does this candidate correctly answer the question based on the material?
+{{ question_text }}
+Candidate: {{ candidate.description | describe }}{% else %}{{ question_text }}{% endif %}
+
+Options:
+{% if candidate %}{% for option in options %}{{ option.label }}. {{ "Correct" if option.key == "true" else "Incorrect" }}{{ candidate_end(option.key) }}{% if not loop.last %}{{ "\n" }}{% endif %}{% endfor %}{% else %}{{ options_text }}{% endif %}
+{%- endmacro %}
+{%- if model_type == "llama" -%}
+{% call chat(system="You are a text decision assistant.") %}{{ question_body() }}{% endcall %}
+{%- elif model_type in ("bert", "mistral", "phi3", "gemma3_text") -%}
+{% if model_type == "bert" %}[CLS]{{ "\n" }}{% endif %}{{ question_body() }}
+{%- else -%}
+<|im_start|>system
+You are a text decision assistant.<|im_end|>
+<|im_start|>user
+{{ question_body() }}
+<|im_end|>
+<|im_start|>assistant
+{% endif -%}
+{% if question_last %}{{ question.set_score_anchor() }}{% endif %}

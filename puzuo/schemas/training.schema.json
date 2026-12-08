@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Puzuo training record (puzuo-v2)",
+  "description": "Schema for one JSONL line with a shared state and labeled questions. The preparer also checks matching IDs, target types and target membership.",
+  "type": "object",
+  "required": [
+    "state",
+    "questions",
+    "targets"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "state": {
+      "default": null
+    },
+    "stage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "questions": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/question"
+      }
+    },
+    "targets": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Targets indexed by question ID. Each core question type validates its target values.",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "integer",
+            "minimum": 0
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": [
+        "string",
+        "object",
+        "array",
+        "null"
+      ]
+    },
+    "question": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "noul",
+            "choice",
+            "score"
+          ]
+        },
+        "instructions": {
+          "$ref": "#/$defs/entry"
+        },
+        "criteria": {}
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "noul"
+            },
+            "criteria": {
+              "type": "object",
+              "properties": {
+                "false": {
+                  "type": [
+                    "string",
+                    "object",
+                    "array"
+                  ]
+                },
+                "true": {
+                  "type": [
+                    "string",
+                    "object",
+                    "array"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "false",
+                "true"
+              ]
+            }
+          },
+          "required": [
+            "criteria"
+          ]
+        },
+        {
+          "required": [
+            "criteria"
+          ],
+          "properties": {
+            "type": {
+              "const": "choice"
+            },
+            "criteria": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "$ref": "#/$defs/entry"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "criteria"
+          ],
+          "properties": {
+            "type": {
+              "const": "score"
+            },
+            "criteria": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "$ref": "#/$defs/entry"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

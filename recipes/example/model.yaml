@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+name: review
+backbone:
+  path: ../../weights/Qwen3-0.6B
+data:
+  train: ../../data/example/train.jsonl
+  validation: ../../data/example/validation.jsonl
+training:
+  epochs: 1

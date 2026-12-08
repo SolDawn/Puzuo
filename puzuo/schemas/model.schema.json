@@ -1,0 +1,389 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Puzuo model recipe",
+  "description": "Paths resolve from this recipe. During training backbone.path and data.train must point to local inputs.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^(?!\\.{1,2}$)(?=.*\\S)[^/\\\\\\x00-\\x1F]+$"
+    },
+    "question_layout": {"enum": ["independent", "joint"], "default": "independent"},
+    "backbone": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/optionalPath"
+        },
+        "attention": {
+          "enum": [
+            "causal",
+            "prefix",
+            "blocks",
+            "bidirectional"
+          ]
+        }
+      }
+    },
+    "components": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/path"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/path"
+            },
+            "mode": {
+              "enum": [
+                "overlay",
+                "standalone"
+              ]
+            }
+          },
+          "required": [
+            "path",
+            "mode"
+          ]
+        }
+      ]
+    },
+    "types": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "noul",
+          "choice",
+          "score"
+        ]
+      }
+    },
+    "template": {
+      "$ref": "#/$defs/componentName"
+    },
+    "labels": {
+      "$ref": "#/$defs/componentName"
+    },
+    "head": {
+      "$ref": "#/$defs/component"
+    },
+    "readout": {
+      "$ref": "#/$defs/component"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "train": {
+          "$ref": "#/$defs/optionalPath"
+        },
+        "validation": {
+          "$ref": "#/$defs/optionalPath"
+        },
+        "calibration": {
+          "$ref": "#/$defs/optionalPath"
+        },
+        "test": {
+          "$ref": "#/$defs/optionalPath"
+        },
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "shuffle_choice": {
+          "type": "boolean"
+        },
+        "choice_pair_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "evaluation_pair_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "choice_strategy": {
+          "enum": [
+            "listwise",
+            "pointwise",
+            "both"
+          ]
+        },
+        "max_prompt_tokens": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "training": {
+      "type": "object",
+      "if": {"properties": {"trainable": {"const": "head"}}, "required": ["trainable"]},
+      "then": {"not": {"required": ["backbone_tuning"]}},
+      "allOf": [
+        {"if": {"required": ["parallelism"], "properties": {"parallelism": {"const": "fsdp"}}},
+         "then": {"required": ["backbone_tuning"], "properties": {"backbone_tuning": {"const": "full"}}}},
+        {
+          "if": {"anyOf": [{"required": ["trainable"], "properties": {"trainable": {"const": "head"}}}, {"required": ["backbone_tuning"], "properties": {"backbone_tuning": {"const": "full"}}}]},
+          "then": {"not": {"anyOf": [{"required": ["lora_variant"]}, {"required": ["lora_init"]}, {"required": ["lora_scaling"]}, {"required": ["lora_plus_lr_ratio"]}]}}
+        },
+        {
+          "if": {"required": ["lora_variant"], "properties": {"lora_variant": {"const": "dora"}}},
+          "then": {"properties": {"lora_init": {"const": "default"}}, "not": {"required": ["lora_plus_lr_ratio"]}}
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attention_backend": {
+          "type": "string",
+          "pattern": "\\S",
+          "default": "sdpa"
+        },
+        "batch_size": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "bf16_autocast": {
+          "type": "boolean",
+          "default": false
+        },
+        "choice_consistency_weight": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.0
+        },
+        "cosine_schedule_steps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cosine_warmup_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "epochs": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2
+        },
+        "eval_batch_size": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "eval_steps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "default": null
+        },
+        "fused_adamw": {
+          "type": "boolean",
+          "default": false
+        },
+        "gradient_accumulation": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 8
+        },
+        "gradient_checkpointing": {
+          "type": "boolean",
+          "default": true
+        },
+        "trainable": {"enum": ["all", "backbone", "head"], "default": "all"},
+        "parallelism": {"enum": ["auto", "ddp", "fsdp"], "default": "auto"},
+        "backbone_tuning": {"enum": ["lora", "full"], "default": "lora"},
+        "backbone_lr": {"type": "number", "minimum": 0, "default": 0.00001},
+        "optimize_for": {"enum": ["speed", "balanced", "memory"]},
+        "head_lr": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.0001
+        },
+        "keep_all_examples": {
+          "type": "boolean",
+          "default": false
+        },
+        "logging_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "lora_variant": {"enum": ["standard", "dora"], "default": "standard"},
+        "lora_init": {"type": "string", "pattern": "^(default|pissa(_niter_[1-9][0-9]*)?)$", "default": "default"},
+        "lora_scaling": {"enum": ["standard", "rslora"], "default": "standard"},
+        "lora_plus_lr_ratio": {"type": "number", "exclusiveMinimum": 0},
+        "lora_alpha": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 32
+        },
+        "lora_dropout": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.0
+        },
+        "lora_lr": {
+          "type": "number",
+          "minimum": 0,
+          "default": 5e-05
+        },
+        "lora_rank": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 16
+        },
+        "max_batch_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_grad_norm": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0
+        },
+        "max_steps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "default": null
+        },
+        "export_on_finish": {
+          "type": "boolean",
+          "default": false
+        },
+        "task_weights": {
+          "description": "Relative training loss multipliers by original question type. Omitted types use 1.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "noul": {"type": "number", "exclusiveMinimum": 0},
+            "choice": {"type": "number", "exclusiveMinimum": 0},
+            "score": {"type": "number", "exclusiveMinimum": 0}
+          }
+        },
+        "ordinal_loss_weight": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.0
+        },
+        "save_steps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "default": 500
+        },
+        "save_total_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1
+        },
+        "seed": {
+          "type": "integer",
+          "default": 42
+        },
+        "shared_prefix_max_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 4096
+        },
+        "shared_prefix_training": {
+          "type": "boolean",
+          "default": false
+        },
+        "weight_decay": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.01
+        }
+      }
+    },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "choice_strategy": {
+          "enum": [
+            "listwise",
+            "pointwise"
+          ]
+        }
+      }
+    },
+    "output": {
+      "$ref": "#/$defs/path"
+    }
+  },
+  "$defs": {
+    "componentName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$",
+      "description": "Public name declared by a component."
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "optionalPath": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/path"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "component": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/componentName"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/componentName"
+            },
+            "options": {
+              "type": "object",
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "type",
+                    "name",
+                    "path",
+                    "interface_version",
+                    "members"
+                  ]
+                }
+              }
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      ]
+    }
+  }
+}

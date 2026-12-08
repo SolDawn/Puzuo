@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="270" viewBox="0 0 960 270" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">One backbone, two decision models</title>
+  <desc id="desc">Read each branch as a separate model recipe. Qwen3 with score, independent, question-last, and mlp predicts an ordered level. Qwen3 with choice, independent, candidate-last, and candidate-linear picks an option. Both use standard answer labels.</desc>
+  <style>text { font-family: Inter, "Helvetica Neue", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }</style>
+  <rect width="960" height="270" rx="12" fill="#f7f9f6"/>
+  <text x="38" y="48" text-anchor="start" font-size="30" font-weight="500" fill="#192e28">One backbone, two decision models</text>
+  <text x="90" y="91" text-anchor="middle" font-size="16" font-weight="500" fill="#50665d">Backbone</text>
+  <text x="246" y="91" text-anchor="middle" font-size="16" font-weight="500" fill="#50665d">Question type</text>
+  <text x="355" y="91" text-anchor="middle" font-size="16" font-weight="500" fill="#50665d">Template</text>
+  <text x="483" y="91" text-anchor="middle" font-size="16" font-weight="500" fill="#50665d">Readout</text>
+  <text x="650" y="91" text-anchor="middle" font-size="16" font-weight="500" fill="#50665d">Scoring head</text>
+  <text x="843" y="91" text-anchor="middle" font-size="16" font-weight="500" fill="#50665d">Decision model</text>
+  <path d="M34 103H925" fill="none" stroke="#cedbd2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M137 179H155Q163 179 163 171V151Q163 143 171 143H191 M155 179Q163 179 163 187V207Q163 215 171 215H191" fill="none" stroke="#759582" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="34" y="154" width="104" height="50" rx="7" fill="#346a54"/>
+  <text x="86" y="186" text-anchor="middle" font-size="22" font-weight="500" fill="#ffffff">Qwen3</text>
+  <path d="M192 121H298v16h6v12h-6v16H192z" fill="#e3ece4" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="246" y="149" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">score</text>
+  <path d="M302 121H404v16h6v12h-6v16H302v-16h6v-12h-6z" fill="#d3e3d7" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="355" y="149" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">independent</text>
+  <path d="M408 121H558v16h6v12h-6v16H408v-16h6v-12h-6z" fill="#e3ece4" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="483" y="149" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">question-last</text>
+  <path d="M562 121H736v44H562v-16h6v-12h-6z" fill="#d3e3d7" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="650" y="149" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">mlp</text>
+  <path d="M742 143h24m-5-4 5 4-5 4" fill="none" stroke="#547962" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="781" y="150" text-anchor="start" font-size="20" font-weight="500" fill="#192e28">Ordinal scorer</text>
+  <path d="M192 193H298v16h6v12h-6v16H192z" fill="#e3ece4" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="246" y="221" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">choice</text>
+  <path d="M302 193H404v16h6v12h-6v16H302v-16h6v-12h-6z" fill="#d3e3d7" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="355" y="221" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">independent</text>
+  <path d="M408 193H558v16h6v12h-6v16H408v-16h6v-12h-6z" fill="#e3ece4" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="483" y="221" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">candidate-last</text>
+  <path d="M562 193H736v44H562v-16h6v-12h-6z" fill="#d3e3d7" stroke="none" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="650" y="221" text-anchor="middle" font-size="17" font-weight="500" fill="#192e28">candidate-linear</text>
+  <path d="M742 215h24m-5-4 5 4-5 4" fill="none" stroke="#547962" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="781" y="222" text-anchor="start" font-size="20" font-weight="500" fill="#192e28">Option selector</text>
+</svg>

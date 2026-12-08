@@ -1,0 +1,17 @@
+name: Feature request
+description: Propose a new capability or component.
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: Describe what you want to build or do with Puzuo.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: A recipe snippet, component contract, or example CLI command can help explain the idea.
+    validations:
+      required: true

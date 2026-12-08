@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">Four readouts across independent and joint layouts</title>
+  <desc id="desc">Long dark ticks mark the token vectors used by each readout. For one question, candidate-last selects the last token of each option. In a joint prompt, question-anchor selects a template marker for each question.</desc>
+  <style>text { font-family: Inter, "Helvetica Neue", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }</style>
+  <rect width="960" height="400" rx="12" fill="#f7f9f6"/>
+  <text x="40" y="51" font-size="30" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">Where each readout takes its features</text>
+  <rect x="667" y="33" width="6" height="21" rx="2" fill="#346a54"/>
+  <text x="690" y="49" font-size="16" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">Selected token</text>
+  <text x="40" y="92" font-size="15" font-weight="600" fill="#50665d" text-anchor="start">Independent</text>
+  <text x="278.0" y="92" font-size="15" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">Material</text>
+  <text x="369.0" y="92" font-size="15" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">Question</text>
+  <text x="447.0" y="92" font-size="15" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">Option A</text>
+  <text x="527.0" y="92" font-size="15" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">Option B</text>
+  <text x="588.0" y="92" font-size="15" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">End</text>
+  <text x="661" y="92" font-size="15" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">Features sent to the head</text>
+  <path d="M40 104H920" fill="none" stroke="#cedbd2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="40" y="135" font-size="21" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">question-mean</text>
+  <rect x="240" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="254" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="268" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="282" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="296" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="310" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="345" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="359" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="373" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="387" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="423" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="437" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="451" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="465" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="503" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="517" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="531" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="545" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="585" y="116.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <text x="661" y="134" font-size="19" font-weight="400" fill="#192e28" text-anchor="start" letter-spacing="0">Mean of all valid tokens</text>
+  <path d="M40 162H920" fill="none" stroke="#cedbd2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="40" y="193" font-size="21" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">question-last</text>
+  <rect x="240" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="254" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="268" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="282" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="296" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="310" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="345" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="359" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="373" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="387" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="423" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="437" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="451" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="465" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="503" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="517" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="531" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="545" y="181.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="585" y="174.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <text x="661" y="192" font-size="19" font-weight="400" fill="#192e28" text-anchor="start" letter-spacing="0">Final anchor vector</text>
+  <path d="M40 220H920" fill="none" stroke="#cedbd2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="40" y="251" font-size="21" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">candidate-last</text>
+  <rect x="240" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="254" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="268" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="282" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="296" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="310" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="345" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="359" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="373" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="387" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="423" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="437" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="451" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="465" y="232.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="503" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="517" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="531" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="545" y="232.0" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="585" y="239.0" width="6" height="10" rx="2" fill="#bacac0"/>
+  <text x="661" y="250" font-size="19" font-weight="400" fill="#192e28" text-anchor="start" letter-spacing="0">One vector per option</text>
+  <path d="M40 278H920" fill="none" stroke="#cedbd2"/>
+  <text x="40" y="309" font-size="15" font-weight="600" fill="#50665d" text-anchor="start">Joint</text>
+  <text x="266" y="309" font-size="14" font-weight="400" fill="#50665d" text-anchor="middle">Material</text>
+  <text x="346" y="309" font-size="14" font-weight="400" fill="#50665d" text-anchor="middle">Q1 + options</text>
+  <text x="427" y="309" font-size="14" font-weight="400" fill="#50665d" text-anchor="middle">Anchor</text>
+  <text x="507" y="309" font-size="14" font-weight="400" fill="#50665d" text-anchor="middle">Q2 + options</text>
+  <text x="588" y="309" font-size="14" font-weight="400" fill="#50665d" text-anchor="middle">Anchor</text>
+  <text x="661" y="309" font-size="15" font-weight="400" fill="#50665d" text-anchor="start">Features sent to the head</text>
+  <path d="M40 321H920" fill="none" stroke="#cedbd2"/>
+  <text x="40" y="360" font-size="21" font-weight="400" fill="#192e28" text-anchor="start">question-anchor</text>
+  <rect x="240" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="254" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="268" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="282" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="315" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="329" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="343" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="357" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="371" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="424" y="341" width="6" height="24" rx="2" fill="#346a54"/>
+  <rect x="476" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="490" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="504" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="518" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="532" y="348" width="6" height="10" rx="2" fill="#bacac0"/>
+  <rect x="585" y="341" width="6" height="24" rx="2" fill="#346a54"/>
+  <text x="661" y="359" font-size="19" font-weight="400" fill="#192e28" text-anchor="start">One vector per question</text>
+</svg>

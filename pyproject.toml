@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "puzuo"
+dynamic = ["version"]
+description = "A composable framework for building, training, and exporting text decision models"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "Jinja2>=3.1",
+    "PyYAML>=6",
+    "accelerate>=1.15.0",
+    "peft>=0.20.0,<0.23",
+    "safetensors>=0.8.0",
+    "torch>=2.11.0,<2.12",
+    "torchao>=0.17.0,<0.18",
+    "transformers>=5.12.1,<5.28",
+]
+
+[project.urls]
+Repository = "https://github.com/SolDawn/Puzuo"
+Documentation = "https://github.com/SolDawn/Puzuo/blob/main/docs/en/README.md"
+Issues = "https://github.com/SolDawn/Puzuo/issues"
+
+[project.optional-dependencies]
+dev = ["build>=1.2", "coverage[toml]>=7", "mypy>=1.15", "ruff>=0.11"]
+
+[project.scripts]
+puzuo = "puzuo.cli.main:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "puzuo.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["puzuo", "puzuo.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"puzuo" = ["py.typed", "starters/*.jinja", "components/*/*.json", "components/templates/*/*.jinja", "components/*/*.py",
+             "components/*/*/*.py", "components/*/*/*.json"]
+"puzuo.schemas" = ["*.json"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["C901", "E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.mypy]
+files = [
+    "puzuo/check.py",
+    "puzuo/recipe/compatibility.py",
+    "puzuo/core/catalog.py",
+    "puzuo/core/contracts.py",
+    "puzuo/core/extensions.py",
+    "puzuo/core/heads.py",
+    "puzuo/core/joint.py",
+    "puzuo/core/readouts.py",
+    "puzuo/data/records.py",
+    "puzuo/evaluate.py",
+    "puzuo/formats.py",
+    "puzuo/recipe/model_directory.py",
+    "puzuo/training",
+]
+follow_imports = "silent"
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "flash_attn"
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["puzuo"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true

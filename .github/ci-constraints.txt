@@ -1,0 +1,16 @@
+# Direct training and test dependencies used by CI.
+accelerate==1.15.0
+build==1.6.1
+coverage==7.16.2 ; python_version < "3.11"
+coverage==7.18.0 ; python_version >= "3.11"
+Jinja2==3.1.6
+mypy==1.20.2
+# Exercise both ends of Puzuo's supported PEFT range.
+peft==0.20.0 ; python_version < "3.11"
+peft==0.22.0 ; python_version >= "3.11"
+PyYAML==6.0.3
+ruff==0.17.6
+safetensors==0.8.0
+torch==2.11.0
+torchao==0.17.0
+transformers==5.12.1

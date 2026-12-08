@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="222" viewBox="0 0 1200 222" id="still" xml:lang="en" role="img" aria-labelledby="title description">
+  <title id="title">Share one dataset across models</title>
+  <desc id="description">Keep the same JSONL records and train separate versions with different heads.</desc>
+  <style>
+    text { font-family: system-ui, "Segoe UI", "Noto Sans CJK SC", sans-serif; fill: #17302a; }
+    .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .muted { fill: #506760; }
+    .wire { fill: none; stroke: #a0b8ae; stroke-width: 2; stroke-linecap: round; }
+    #still:target .motion { display: none; }
+    @media (prefers-reduced-motion: reduce) { .motion { display: none; } }
+  </style>
+  <rect width="1200" height="222" fill="#ffffff"/>
+  <rect x="1" y="1" width="1198" height="220" rx="19" fill="#ffffff" stroke="#dfe9e4"/>
+  <g transform="translate(0 -90)">
+  <path class="wire" d="M343 202C379 202 388 162 425 162"/>
+  <g class="motion" fill="#16805f" opacity="0" aria-hidden="true">
+    <ellipse cx="-6" rx="10" ry="3.7" fill-opacity=".24"/>
+    <circle r="7.3" fill-opacity=".18"/>
+    <circle r="4.1" stroke="#ffffff" stroke-width="1.2"/>
+    <animateMotion path="M343 202C379 202 388 162 425 162" rotate="auto" begin="0.0s" dur="4.4s" keyTimes="0;.43;1" keyPoints="0;1;1" calcMode="linear" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.06;.36;.44;1" begin="0.0s" dur="4.4s" repeatCount="indefinite"/>
+  </g>
+  <path class="wire" d="M783 162H851"/>
+  <g class="motion" fill="#16805f" opacity="0" aria-hidden="true">
+    <ellipse cx="-6" rx="10" ry="3.7" fill-opacity=".24"/>
+    <circle r="7.3" fill-opacity=".18"/>
+    <circle r="4.1" stroke="#ffffff" stroke-width="1.2"/>
+    <animateMotion path="M783 162H851" rotate="auto" begin="0.8s" dur="4.4s" keyTimes="0;.43;1" keyPoints="0;1;1" calcMode="linear" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.06;.36;.44;1" begin="0.8s" dur="4.4s" repeatCount="indefinite"/>
+  </g>
+  <path class="wire" d="M343 202C379 202 388 242 425 242"/>
+  <g class="motion" fill="#16805f" opacity="0" aria-hidden="true">
+    <ellipse cx="-6" rx="10" ry="3.7" fill-opacity=".24"/>
+    <circle r="7.3" fill-opacity=".18"/>
+    <circle r="4.1" stroke="#ffffff" stroke-width="1.2"/>
+    <animateMotion path="M343 202C379 202 388 242 425 242" rotate="auto" begin="0.4s" dur="4.4s" keyTimes="0;.43;1" keyPoints="0;1;1" calcMode="linear" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.06;.36;.44;1" begin="0.4s" dur="4.4s" repeatCount="indefinite"/>
+  </g>
+  <path class="wire" d="M783 242H851"/>
+  <g class="motion" fill="#16805f" opacity="0" aria-hidden="true">
+    <ellipse cx="-6" rx="10" ry="3.7" fill-opacity=".24"/>
+    <circle r="7.3" fill-opacity=".18"/>
+    <circle r="4.1" stroke="#ffffff" stroke-width="1.2"/>
+    <animateMotion path="M783 242H851" rotate="auto" begin="1.2000000000000002s" dur="4.4s" keyTimes="0;.43;1" keyPoints="0;1;1" calcMode="linear" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.06;.36;.44;1" begin="1.2000000000000002s" dur="4.4s" repeatCount="indefinite"/>
+  </g>
+  <rect x="46" y="130" width="297" height="144" rx="13" fill="#ffffff" stroke="#16805f" stroke-opacity=".48"/>
+  <text x="66" y="160" font-size="17" font-weight="700" text-anchor="start">Shared dataset</text>
+  <text x="66" y="193" font-size="20" font-weight="650" text-anchor="start" class="mono" style="fill:#16805f">data/example/</text>
+  <text x="66" y="221" font-size="13" font-weight="500" text-anchor="start" class="mono muted">train.jsonl · validation.jsonl</text>
+  <text x="66" y="248" font-size="14" font-weight="500" text-anchor="start" class="mono muted">noul · choice · score</text>
+  <rect x="425" y="132" width="358" height="60" rx="13" fill="#ffffff" stroke="#16805f" stroke-opacity=".48"/>
+  <text x="446" y="156" font-size="17" font-weight="660" text-anchor="start">Model A</text>
+  <text x="446" y="177" font-size="14" font-weight="500" text-anchor="start" class="mono muted"><tspan style="fill:#6853aa">question-mean</tspan> · <tspan style="fill:#a5496a">mlp</tspan></text>
+  <rect x="851" y="142" width="303" height="40" rx="8" fill="#16805f" fill-opacity=".075" stroke="#16805f" stroke-opacity=".24"/>
+  <text x="1002.5" y="166.76" font-size="14" font-weight="640" text-anchor="middle" class="mono" style="fill:#16805f">outputs/model-a/v1/</text>
+  <rect x="425" y="212" width="358" height="60" rx="13" fill="#ffffff" stroke="#16805f" stroke-opacity=".48"/>
+  <text x="446" y="236" font-size="17" font-weight="660" text-anchor="start">Model B</text>
+  <text x="446" y="257" font-size="14" font-weight="500" text-anchor="start" class="mono muted"><tspan style="fill:#6853aa">question-mean</tspan> · <tspan style="fill:#a5496a">linear</tspan></text>
+  <rect x="851" y="222" width="303" height="40" rx="8" fill="#16805f" fill-opacity=".075" stroke="#16805f" stroke-opacity=".24"/>
+  <text x="1002.5" y="246.76" font-size="14" font-weight="640" text-anchor="middle" class="mono" style="fill:#16805f">outputs/model-b/v1/</text>
+  </g>
+</svg>

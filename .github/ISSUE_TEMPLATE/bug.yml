@@ -1,0 +1,30 @@
+name: Bug report
+description: Report an unexpected result, error, or regression in Puzuo.
+body:
+  - type: textarea
+    id: result
+    attributes:
+      label: Observed and expected behavior
+      description: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Include the command, relevant YAML, and a small public or synthetic input.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Puzuo version or commit, Python, PyTorch, Transformers, model type, and device.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Remove sensitive paths, credentials, and private training data.
+      render: text
