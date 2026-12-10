@@ -1,6 +1,5 @@
 """Load opt-in extensions from installed Python packages."""
 
-from collections import defaultdict
 from functools import lru_cache
 from importlib.metadata import entry_points
 from importlib.util import find_spec
@@ -40,15 +39,10 @@ def validate_component_versions(components):
         )
 
 
-def installed_components(group):
-    grouped = defaultdict(list)
-    for entry in entry_points(group=f"puzuo.{group}"):
-        grouped[entry.name].append(entry)
-    return dict(sorted(grouped.items()))
-
-
 @lru_cache(maxsize=None)
 def load_extension(group, name):
+    if group != "heads":
+        return None
     matches = list(entry_points(group=f"puzuo.{group}", name=name))
     if len(matches) > 1:
         raise ValueError(
@@ -81,8 +75,23 @@ def entry_identity(entry):
 def verify_dependencies(dependencies):
     for key, expected in dependencies.items():
         group, name = key.split("/", 1)
+        if group != "heads":
+            raise ValueError(
+                f"{key}: custom readouts require their original Puzuo environment"
+            )
         matches = list(entry_points(group=f"puzuo.{group}", name=name))
-        if len(matches) != 1 or entry_identity(matches[0]) != expected:
+        if "sha256" in expected:
+            actual = entry_identity(matches[0]) if len(matches) == 1 else {}
+        elif len(matches) == 1 and matches[0].dist:
+            metadata = matches[0].dist.metadata
+            actual = {
+                "entry_point": matches[0].value,
+                "package": metadata["Name"] if "Name" in metadata else None,
+                "version": metadata["Version"] if "Version" in metadata else None,
+            }
+        else:
+            actual = {}
+        if actual != expected:
             raise ValueError(
                 f"{key}: install the recorded extension {expected['package']}=={expected['version']} "
                 f"with entry point {expected['entry_point']}"

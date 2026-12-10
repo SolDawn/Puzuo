@@ -22,13 +22,18 @@ from .settings import QUESTION_LAYOUTS
 from .extensions import (
     INTERFACE_VERSIONS,
     check_interface_version,
-    installed_components,
     load_extension,
 )
 
-BUNDLED_COMPONENTS = Path(__file__).resolve().parents[1] / "components"
-SUFFIXES = {"heads": ".py", "labels": ".json", "readouts": ".py", "templates": ".jinja"}
-PYTHON_GROUPS = frozenset({"heads", "readouts"})
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
+# The wheel packages the root assets under puzuo.components.
+BUNDLED_COMPONENTS = (
+    PACKAGE_DIR.parent
+    if (PACKAGE_DIR.parent / "pyproject.toml").is_file()
+    else PACKAGE_DIR
+) / "components"
+SUFFIXES = {"heads": ".py", "labels": ".json", "templates": ".jinja"}
+PYTHON_GROUPS = frozenset({"heads"})
 COMPONENT_NAME_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 TEMPLATE_HEADER = re.compile(r"\A\{#-?[ \t]*puzuo[ \t]*\r?\n(.*?)-?#\}", re.DOTALL)
 
@@ -203,39 +208,32 @@ def component_files(component_dir, group):
     )
 
 
-def default_component_dir(start=None):
+def project_root(start=None):
     directory = Path.cwd() if start is None else Path(start).resolve()
-    for ancestor in (directory, *directory.parents):
-        candidate = ancestor / "components"
-        if candidate.is_dir():
-            return candidate.resolve()
-    return BUNDLED_COMPONENTS
+    ancestors = (directory, *directory.parents)
+    for ancestor in ancestors:
+        if (
+            (ancestor / ".git/HEAD").is_file()
+            or (ancestor / ".git").is_file()
+            or (ancestor / "pyproject.toml").is_file()
+        ):
+            return ancestor
+    for ancestor in ancestors:
+        if (ancestor / "recipes").is_dir():
+            return ancestor
+    return directory
 
 
-def overlay_enabled(component_dir, mode):
-    if mode is not None:
-        return mode == "overlay"
-    return component_dir != BUNDLED_COMPONENTS
+def project_component_dir(start=None):
+    path = project_root(start) / "components"
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ValueError(f"{path}: expected a project components directory")
+    return path
 
 
-def component_roots(component_dir, overlay):
-    return (
-        (component_dir, BUNDLED_COMPONENTS)
-        if overlay and component_dir != BUNDLED_COMPONENTS
-        else (component_dir,)
-    )
-
-
-def visible_declarations(component_dir, group, overlay):
-    roots = component_roots(component_dir, overlay)
-    shadowed: set[str] = set()
-    for root in roots:
-        files = component_files(root, group)
-        for file in files:
-            names = [name for name in file.declarations if name not in shadowed]
-            if names or file.error:
-                yield root, files, file, names
-        shadowed.update(name for file in files for name in file.declarations)
+def active_component_dir(start=None):
+    path = project_component_dir(start)
+    return path if path.is_dir() else BUNDLED_COMPONENTS
 
 
 def python_interface_version(body, factory):
@@ -249,15 +247,11 @@ def python_interface_version(body, factory):
     return None
 
 
-def list_components(component_dir, groups, mode=None):
-    overlay = overlay_enabled(component_dir, mode)
+def list_components(component_dir, groups):
     for group in groups:
-        seen = set()
-        for root, files, file, names in visible_declarations(
-            component_dir, group, overlay
-        ):
-            source = "builtin" if root == BUNDLED_COMPONENTS else "project"
-            row = {"group": group, "path": str(file.path), "source": source}
+        files = component_files(component_dir, group)
+        for file in files:
+            row = {"group": group, "path": str(file.path)}
             if file.error is not None:
                 yield {
                     **row,
@@ -266,8 +260,7 @@ def list_components(component_dir, groups, mode=None):
                     "error": file.error,
                 }
                 continue
-            for name in names:
-                seen.add(name)
+            for name in file.declarations:
                 version = (
                     python_interface_version(file.body, file.declarations[name])
                     if isinstance(file, PythonComponentFile)
@@ -277,29 +270,10 @@ def list_components(component_dir, groups, mode=None):
                 if group == "templates":
                     result["question_layout"] = file.path.parent.name
                 try:
-                    component_source(root, group, name, files=files)
+                    component_source(component_dir, group, name, files=files)
                 except ValueError as exc:
                     result["error"] = str(exc)
                 yield result
-
-        if group in PYTHON_GROUPS:
-            for name, entries in installed_components(group).items():
-                if name in seen:
-                    continue
-                row = {
-                    "group": group,
-                    "name": name,
-                    "path": entries[0].value,
-                    "source": "installed",
-                    "interface_version": None,
-                }
-                if not COMPONENT_NAME_PATTERN.fullmatch(name):
-                    row["error"] = f"invalid component name {name!r}"
-                elif len(entries) > 1:
-                    row["error"] = (
-                        f"multiple installed Puzuo {group} extensions are named {name!r}"
-                    )
-                yield row
 
 
 def invalid_declaration_details(files):
@@ -341,18 +315,24 @@ def component_file(component_dir, group, name, field):
 
 
 def component_entries(component_dir, group):
+    root = component_dir.resolve()
+    directory = component_dir / group
+    if not directory.resolve().is_relative_to(root) or not directory.is_dir():
+        return []
     if group in PYTHON_GROUPS:
-        directory = component_dir / group
-        if not directory.is_dir():
-            return []
         return sorted(
             path
             for path in directory.iterdir()
-            if not path.name.startswith((".", "_")) and python_entry(path) is not None
+            if not path.name.startswith((".", "_"))
+            and path.resolve().is_relative_to(root)
+            and (entry := python_entry(path)) is not None
+            and entry.resolve().is_relative_to(root)
         )
     pattern = "**/*.jinja" if group == "templates" else "*" + SUFFIXES[group]
     return sorted(
-        path for path in (component_dir / group).glob(pattern) if path.is_file()
+        path
+        for path in directory.glob(pattern)
+        if path.is_file() and path.resolve().is_relative_to(root)
     )
 
 
@@ -393,6 +373,10 @@ class ComponentCode:
             },
         }
 
+    def fingerprint(self):
+        files = self.manifest()["files"]
+        return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
 
 def python_code(group, path, *, name):
     entry = python_entry(path)
@@ -424,6 +408,11 @@ def python_code(group, path, *, name):
             f"{entry}: no component named {name!r}. Available names: {', '.join(names)}"
         )
     return ComponentCode(group, name, entry, tuple(assets))
+
+
+def registered_code(component_dir, group, name):
+    path = component_source(component_dir, group, name)
+    return python_code(group, path, name=name) if path is not None else None
 
 
 def instantiate(code):
@@ -533,9 +522,8 @@ def implementation(group, name):
     if selected is not None:
         code = selected.get((group, name))
         return instantiate(code) if code is not None else load_extension(group, name)
-    path = component_source(BUNDLED_COMPONENTS, group, name)
-    if path is not None:
-        return instantiate(python_code(group, path, name=name))
+    if code := registered_code(BUNDLED_COMPONENTS, group, name):
+        return instantiate(code)
     return load_extension(group, name)
 
 

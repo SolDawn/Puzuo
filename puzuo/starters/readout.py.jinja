@@ -1,9 +1,0 @@
-class {{ class_name }}:
-    interface_version = 1
-    supports_packed = False
-
-    def __call__(self, hidden, mask, lengths, packed):
-        return hidden.float().masked_fill(~mask.unsqueeze(-1), 0).sum(1) / lengths.unsqueeze(-1)
-
-
-COMPONENTS = { {{- name | tojson }}: {{ class_name }}}

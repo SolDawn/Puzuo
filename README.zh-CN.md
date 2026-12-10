@@ -120,16 +120,16 @@ BERT 支持 `prefix`、`blocks` 和 `bidirectional`。独立布局默认用 `pre
 
 ### 读出与取分位置
 
-主干会为每个 token 产生一个向量。**读出**决定把哪些向量交给评分头。`question-last` 和 `question-anchor` 都用模板头的 `score_anchor` 声明标记，再用 `{{ question.set_score_anchor() }}` 放置它。独立布局的 `question-last` 把调用放在整段末尾，联合布局在循环中每题调用一次。
+主干会为每个 token 产生一个向量。**读出**决定把哪些向量交给评分头。`question-last` 和 `question-anchor` 用配方里的 `prompt.score_anchor` 定义标记，通过 `{{ question.anchor }}` 放置。独立布局在整段末尾放置一次，联合布局在循环中每题放置一次。
 
 ![四种读出位置。独立布局可以平均有效 token、读取整段末尾锚点，或逐选项读取末端；联合布局为每道题读取一个锚点。](.github/assets/zh-CN/puzuo-compose.svg)
 
 | `readout` | 交给评分头的特征 | 使用条件 |
 | --- | --- | --- |
 | `question-mean`（默认） | 整段提示词所有非填充 token 的平均向量，包含材料 | 整题打分，支持共享前缀训练，无需取分锚点 |
-| `question-last` | 整段最后一个 token 的向量 | 模板声明的 `score_anchor` 必须编码为单个 token，全文只出现一次且位于末尾。支持共享前缀训练 |
-| `candidate-last` | 每个候选末端各一个向量 | 仅 `choice`，使用 `causal` 和 fast tokenizer。模板用 `options_text` 或 `candidate_end(option.key)` 标出候选末端 |
-| `question-anchor` | 每道题在自己的锚点取一个向量 | 联合布局的默认读出，模板用 `q.set_score_anchor()` 为每题放置一次声明的标记 |
+| `question-last` | 整段最后一个 token 的向量 | 解析后的 `prompt.score_anchor` 必须编码为单个 token，全文只出现一次且位于末尾。支持共享前缀训练 |
+| `candidate-last` | 每个候选末端各一个向量 | 仅 `choice`，使用 `causal` 和 fast tokenizer。在每个候选文本末尾渲染 `option.end` |
+| `question-anchor` | 每道题在自己的锚点取一个向量 | 联合布局的默认读出，模板用 `question.anchor` 为每题放置一次声明的标记 |
 
 以一道有三个选项的题为例，`candidate-last` 取三个向量，每个选项各用一个。`question-anchor` 给这道题取一个向量，评分头用它算出三个选项的分数。
 
@@ -160,7 +160,7 @@ BERT 支持 `prefix`、`blocks` 和 `bidirectional`。独立布局默认用 `pre
 
 ## 迭代与导出
 
-用同一份数据反复调参时，改完配方直接再跑一次 `puzuo train`。只改学习率、批大小或训练轮数会复用分词后的分片。更换模板正文或分词器时会重新准备受影响的分片，已有匹配缓存时仍可复用。每个训练版本也会保存自己的分片，供评测、校准导出和续训使用。[缓存与产物说明](docs/zh/artifacts.md#版本分片与共享缓存)
+用同一份数据反复调参时，改完配方直接再跑一次 `puzuo train`。只改学习率、批大小或训练轮数会复用分词后的分片。更换模板正文或分词器时会重新准备受影响的分片，已有匹配缓存时仍可复用。预处理分片默认只保存在缓存。需要随训练版本保存时，设置 `data.snapshot_prepared: true`。[缓存与产物说明](docs/zh/artifacts.md#版本分片与共享缓存)
 
 用 `puzuo export outputs/review/v1 --quantization int8` 导出到 `export-int8/`。符合条件的主干线性层使用 INT8，评分头保留原精度。[导出格式](docs/zh/artifacts.md#int8-导出)
 

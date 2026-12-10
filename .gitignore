@@ -12,6 +12,7 @@ __pycache__/
 !/recipes/example/
 /weights/
 /outputs/
+/experiments/
 /runs/
 /data/*
 !/data/example/

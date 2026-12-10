@@ -14,7 +14,7 @@ from ..core.templates import DecisionPrompt
 from ..formats import RUN_FILE
 from ..recipe.assembly import compile_recipe, encode_spec, require_assembly
 from ..recipe.configuration import DATA_DEFAULTS, file_sha256
-from ..recipe.fingerprints import extensions, source_digest, versions
+from ..recipe.fingerprints import source_digest, versions
 from .prepare import prepare_file, prepared_header
 from .prepared import check_base
 
@@ -22,6 +22,7 @@ PREPARATION_FIELDS = (
     "format_id",
     "question_layout",
     "body",
+    "prompt",
     "types",
     "labels",
     "label_tokens",
@@ -119,7 +120,6 @@ def prepare_model(model, base, *, inspect_model=False, device=None):
     preparation = {
         "preparation_runtime": versions(PREPARATION_PACKAGES),
         "preparation_code": source_digest(PREPARATION_MODULES, semantic=True),
-        "preparation_extensions": extensions(plan, preparation=True),
     }
     content = preparation_content(plan.spec, preparation)
     header = prepared_header(plan, base, content)
@@ -171,13 +171,18 @@ def preparation_content(spec, metadata):
     )
 
 
+def prepared_cache_path(header, options, digest):
+    prepared = {**header, "preparation": {**options, "source_sha256": digest}}
+    key = hashlib.sha256(encode_spec(prepared)).hexdigest()
+    return cache_root() / "prepared" / key / "data.jsonl"
+
+
 def cached_split(source, digest, content, header, options, build_template):
     preparation = {**options, "source_sha256": digest}
     expected = {**header, "preparation": preparation}
-    key = hashlib.sha256(encode_spec(expected)).hexdigest()
-    cache = cache_root() / "prepared"
-    entry = cache / key
-    output = entry / "data.jsonl"
+    output = prepared_cache_path(header, options, digest)
+    entry = output.parent
+    cache = entry.parent
     spec = entry / "preparation.json"
     if not entry.exists():
         cache.mkdir(parents=True, exist_ok=True)

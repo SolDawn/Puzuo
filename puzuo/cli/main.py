@@ -94,6 +94,11 @@ def evaluate_arguments(prog):
     parser.add_argument(
         "--device", help="torch device (default: CUDA when available, otherwise CPU)"
     )
+    parser.add_argument(
+        "--trust-export-code",
+        action="store_true",
+        help="allow Python components bundled in an export you trust",
+    )
     return parser
 
 
@@ -137,6 +142,11 @@ def export_arguments(prog):
     parser.add_argument(
         "--device", help="torch device (default: CUDA when available, otherwise CPU)"
     )
+    parser.add_argument(
+        "--include-component-code",
+        action="store_true",
+        help="copy the selected head implementation into the export",
+    )
     return parser
 
 
@@ -153,13 +163,13 @@ def infer_arguments(prog):
     )
     parser.add_argument("--device", help="torch device, such as cuda:0 or cpu")
     parser.add_argument(
-        "--choice-strategy",
-        choices=("listwise", "pointwise"),
-        help="override the exported choice policy",
-    )
-    parser.add_argument(
         "--attention-backend",
         help="deployment attention implementation (default: sdpa)",
+    )
+    parser.add_argument(
+        "--trust-export-code",
+        action="store_true",
+        help="allow Python components bundled in an export you trust",
     )
     return parser
 

@@ -284,7 +284,7 @@ def check_scoring_layout(renderer, head):
         )
     if not renderer.has_candidate_anchors:
         yield candidate_template_conflict(
-            "render options_text or mark each candidate with candidate_end(option.key)"
+            "render option.end after each candidate's text"
         )
 
 

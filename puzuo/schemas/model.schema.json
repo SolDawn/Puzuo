@@ -27,32 +27,6 @@
         }
       }
     },
-    "components": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/path"
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "path": {
-              "$ref": "#/$defs/path"
-            },
-            "mode": {
-              "enum": [
-                "overlay",
-                "standalone"
-              ]
-            }
-          },
-          "required": [
-            "path",
-            "mode"
-          ]
-        }
-      ]
-    },
     "types": {
       "type": "array",
       "minItems": 1,
@@ -68,6 +42,35 @@
     "template": {
       "$ref": "#/$defs/componentName"
     },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "syntax": {"const": "jinja"},
+        "score_anchor": {
+          "oneOf": [
+            {"type": ["string", "null"]},
+            {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}}
+          ]
+        },
+        "material_separator": {"type": ["string", "null"]},
+        "chat_system": {
+          "oneOf": [
+            {"type": ["string", "null"]},
+            {"type": "object", "additionalProperties": {"type": ["string", "null"]}}
+          ]
+        },
+        "binary_text": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["false", "true"],
+          "properties": {
+            "false": {"type": "string", "minLength": 1},
+            "true": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    },
     "labels": {
       "$ref": "#/$defs/componentName"
     },
@@ -75,7 +78,7 @@
       "$ref": "#/$defs/component"
     },
     "readout": {
-      "$ref": "#/$defs/component"
+      "enum": ["question-mean", "question-last", "candidate-last", "question-anchor"]
     },
     "data": {
       "type": "object",
@@ -119,6 +122,7 @@
             "both"
           ]
         },
+        "snapshot_prepared": {"type": "boolean", "default": false},
         "max_prompt_tokens": {
           "type": "integer",
           "minimum": 1
@@ -263,6 +267,7 @@
           "minimum": 1,
           "default": null
         },
+        "export_include_component_code": {"type": "boolean", "default": false},
         "export_on_finish": {
           "type": "boolean",
           "default": false

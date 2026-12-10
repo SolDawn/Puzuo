@@ -120,16 +120,16 @@ The template lays out the prompt. Answer labels give the options their display c
 
 ### Readouts and scoring positions
 
-The backbone produces a vector for each token. The **readout** selects or combines those vectors for the scoring head. Templates for `question-last` and `question-anchor` declare their scoring token in the `score_anchor` header and place it with `{{ question.set_score_anchor() }}`. Put the call at the end for `question-last`, or once per question in the joint loop.
+The backbone produces a vector for each token. The **readout** selects or combines those vectors for the scoring head. Set the scoring token in the recipe's `prompt.score_anchor` and place it with `{{ question.anchor }}`. Put the placeholder at the end for `question-last`, or once per question in the joint loop.
 
 ![Four readouts. Independent prompts can pool all valid tokens, read the final anchor, or read each option end. Joint prompts use one anchor per question.](.github/assets/puzuo-compose.svg)
 
 | `readout` | Features sent to the head | Requirements |
 | --- | --- | --- |
 | `question-mean` (default) | Mean of all non-padding token vectors in the prompt, including the material | Whole-question scoring with optional shared-prefix training. No scoring anchor required |
-| `question-last` | Vector at the final token of the entire prompt | The declared `score_anchor` must encode to one token and appear exactly once, at the end. Supports shared-prefix training |
-| `candidate-last` | One vector at the end of each candidate | `choice` only, `causal` attention, and a fast tokenizer. The template marks candidate ends via `options_text` or `candidate_end(option.key)` |
-| `question-anchor` | One vector per question at its marked token | Default for `question_layout: joint`. The template places its declared marker once per question with `q.set_score_anchor()` |
+| `question-last` | Vector at the final token of the entire prompt | The resolved `prompt.score_anchor` must encode to one token and appear exactly once, at the end. Supports shared-prefix training |
+| `candidate-last` | One vector at the end of each candidate | `choice` only, `causal` attention, and a fast tokenizer. Render `option.end` after each candidate's text |
+| `question-anchor` | One vector per question at its marked token | Default for `question_layout: joint`. The template places its declared marker once per question with `question.anchor` |
 
 For a three-option question, `candidate-last` sends three vectors to the head, one per option. With `question-anchor`, the same question contributes one vector, and the head uses it to score all three options.
 
@@ -160,7 +160,7 @@ Setting `question_layout: joint` selects its default template, readout, and atte
 
 ## Iterate and export
 
-When tuning on the same dataset, edit the recipe and run `puzuo train` again. Changes to learning rate, batch size, or epoch count reuse the tokenized splits. Changes to the prompt template or tokenizer prepare the affected splits unless a matching cache entry exists. Each training version carries its prepared splits for evaluation, calibrated export, and resume. [Cache and artifact details](docs/en/artifacts.md#prepared-splits-and-shared-cache)
+When tuning on the same dataset, edit the recipe and run `puzuo train` again. Changes to learning rate, batch size, or epoch count reuse the tokenized splits. Changes to the prompt template or tokenizer prepare the affected splits unless a matching cache entry exists. Prepared splits are cached by default. Set `data.snapshot_prepared: true` to keep them with the run. [Cache and artifact details](docs/en/artifacts.md#prepared-splits-and-shared-cache)
 
 Use `puzuo export outputs/review/v1 --quantization int8` to write `export-int8/`. Eligible backbone linear layers use INT8 and the scoring head retains its original precision. [Export formats](docs/en/artifacts.md#int8-export)
 

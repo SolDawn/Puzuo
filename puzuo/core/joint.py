@@ -8,7 +8,7 @@ from jinja2 import TemplateError
 
 from .pointwise import describe
 from .tasks import question_options
-from .templates import QuestionPrompt, TemplateQuestion
+from .templates import QuestionPrompt
 
 
 def question_tokens(tokenizer, rendered, marker, anchor, anchor_id, count):
@@ -20,18 +20,14 @@ def question_tokens(tokenizer, rendered, marker, anchor, anchor_id, count):
     for match in pattern.finditer(rendered):
         index = int(match[1])
         if index in spans:
-            raise ValueError(
-                "render question.set_score_anchor() exactly once for each question"
-            )
+            raise ValueError("render question.anchor exactly once for each question")
         literal = rendered[start : match.start()]
         parts.extend((literal, anchor))
         end += len(literal) + len(anchor)
         spans[index] = (end - len(anchor), end)
         start = match.end()
     if spans.keys() != set(range(count)):
-        raise ValueError(
-            "render question.set_score_anchor() exactly once for each question"
-        )
+        raise ValueError("render question.anchor exactly once for each question")
     parts.append(rendered[start:])
     text = "".join(parts)
     if tokenizer.is_fast:
@@ -48,7 +44,7 @@ def question_tokens(tokenizer, rendered, marker, anchor, anchor_id, count):
                 anchors[start, start + len(anchor)] = pos
         if any(span not in anchors for span in spans.values()):
             raise ValueError(
-                "set_score_anchor must produce a distinct score_anchor token; add a separator"
+                "question.anchor must produce a distinct score_anchor token; add a separator"
             )
         positions = [anchors[spans[i]] for i in range(count)]
     else:
@@ -58,7 +54,7 @@ def question_tokens(tokenizer, rendered, marker, anchor, anchor_id, count):
             prefix = tokenizer.encode(text[: spans[i][1]], add_special_tokens=False)
             if not prefix or prefix[-1] != anchor_id or ids[: len(prefix)] != prefix:
                 raise ValueError(
-                    "set_score_anchor must produce a distinct score_anchor token; add a separator"
+                    "question.anchor must produce a distinct score_anchor token; add a separator"
                 )
             positions.append(len(prefix) - 1)
     return text, ids, positions
@@ -89,22 +85,30 @@ def joint_prompts(template, state, questions):
             template.limits[kind],
         )
         labels = template.labels_for(kind, len(keys))
-        options, lines = [], []
+        options = []
         for option, description, label in zip(keys, descriptions, labels):
             value = option if description is None else describe(description)
-            options.append(
-                {"key": option, "description": escape(value), "label": label}
+            text = (
+                f"{option}: {value}"
+                if kind == "choice" and description is not None
+                else value
             )
-            if kind == "choice" and description is not None:
-                value = f"{option}: {value}"
-            lines.append(f"{label}: {escape(value)}")
+            options.append(
+                {
+                    "key": option,
+                    "description": escape(value),
+                    "label": label,
+                    "text": escape(text),
+                }
+            )
+        instructions = escape(question.get("instructions") or "")
         contexts.append(
             {
                 "id": key,
                 "type": kind,
-                "instructions": escape(question.get("instructions") or ""),
+                "instructions": instructions,
+                "text": instructions,
                 "options": options,
-                "options_text": "\n".join(lines),
             }
         )
         prompts[key] = (
@@ -118,17 +122,16 @@ def joint_prompts(template, state, questions):
         # Opaque placeholders let us validate what survived rendering (including loops,
         # conditionals and reordering), before replacing them with real scoring tokens.
         marker = f"[puzuo-{token_hex(16)}:"
-        bound = [TemplateQuestion(q, f"{marker}{i}]") for i, q in enumerate(items)]
+        bound = [{**q, "anchor": f"{marker}{i}]"} for i, q in enumerate(items)]
         try:
             text = template.template.render(
-                state=state,
-                material_text=state_text,
                 questions=bound,
-                chat=template.chat,
                 model_type=template.model_type,
+                input={"material": state_text},
             )
         except TemplateError as exc:
             raise ValueError(f"unable to render joint template: {exc}") from exc
+        text = template.wrap_chat(text)
         text, ids, positions = question_tokens(
             template.tokenizer, text, marker, anchor, template.score_token, len(items)
         )

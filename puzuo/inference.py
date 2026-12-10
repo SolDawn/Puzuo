@@ -11,15 +11,14 @@ from subprocess import list2cmdline
 import torch
 from transformers import AutoTokenizer
 
-from .artifacts import HEAD_FILE
+from .artifacts.deployment import CONFIG_FILE, load_deployment
 from .artifacts.head import load_head
-from .recipe.assembly import resolve_model_backbone
 from .recipe.compatibility import check_scoring_layout
-from .core.catalog import snapshot_components, using_components
-from .core.extensions import verify_dependencies
+from .core.catalog import using_components
 from .core.backbones import (
     backbone_adapter,
     load_backbone,
+    resolve_backbone,
     runtime_device,
     serving_backend,
 )
@@ -28,7 +27,6 @@ from .core.heads import build_head, head_config, resolve_head
 from .core.pointwise import deployment_views, restore_choices
 from .core.templates import DecisionPrompt
 from .core.scoring import option_logits, score_options
-from .core.tasks import MODEL_QUESTION_SCHEMA
 from .data.records import load_record_json
 from .formats import RUN_FILE
 
@@ -51,13 +49,15 @@ def answer_for(prompt, scores, task):
 class DecisionModel:
     """Load a local export and score requests without an HTTP service."""
 
-    def __init__(self, model, *, device=None, attention_backend=None):
+    def __init__(
+        self, model, *, device=None, attention_backend=None, trust_export_code=False
+    ):
         directory = Path(model).expanduser()
-        config_path = directory / "decision_config.json"
+        config_path = directory / CONFIG_FILE
         if not config_path.is_file() and (directory / RUN_FILE).is_file():
             for name in ("export", "export-int8"):
                 merged = directory / name
-                if (merged / "decision_config.json").is_file():
+                if (merged / CONFIG_FILE).is_file():
                     raise ValueError(
                         f"{directory} is a training run. Pass --model {command_path(merged)} for inference."
                     )
@@ -66,31 +66,26 @@ class DecisionModel:
                 f"and pass --model {command_path(directory / 'export')}, or supply an existing export."
             )
         self.device = runtime_device(device)
-        spec = json.loads(config_path.read_text(encoding="utf-8"))
-        if spec.get("question_schema") != MODEL_QUESTION_SCHEMA:
-            raise ValueError(
-                "expected a native export from a Puzuo model-directory run"
-            )
-        if spec.get("head_file") != HEAD_FILE:
-            raise ValueError(
-                "expected a Puzuo checkpoint with its separate decision head"
-            )
+        spec, self._component_code = load_deployment(
+            directory, trust_export_code=trust_export_code
+        )
         self.name = spec.get("name")
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("the exported model must have a name")
-        manifest = spec["component_code"]
-        verify_dependencies(spec["dependencies"])
         self.choice_strategy = spec["deployment"]["choice_strategy"]
-        self._component_code = snapshot_components(directory / "components", manifest)
         with using_components(self._component_code):
-            self._load(
-                directory,
-                spec,
-                attention_backend or spec["deployment"]["attention_backend"],
-            )
+            self._load(directory, spec, attention_backend)
 
     def _load(self, directory, spec, attention_backend):
-        config, profile = resolve_model_backbone(directory, spec)
+        config, profile = resolve_backbone(
+            directory,
+            spec["attention"],
+            quantization=spec["deployment"].get("quantization"),
+        )
+        if config.model_type != spec["components"]["backbone"]["profile"]["model_type"]:
+            raise ValueError(
+                "decision configuration does not match the backbone model type"
+            )
         tokenizer = AutoTokenizer.from_pretrained(
             directory, local_files_only=True, trust_remote_code=False
         )
@@ -127,6 +122,9 @@ class DecisionModel:
         self.scorer = build_head(
             head_settings, config.hidden_size, len(self.prompt.row_of), self.device
         )
+        layout = "per_candidate" if self.scorer.candidate_only else "label_rows"
+        if spec["head_output_layout"] != layout:
+            raise ValueError("head output layout does not match the selected head")
         self.head = load_head(directory, self.scorer.module).eval()
 
     @torch.inference_mode()
@@ -139,12 +137,14 @@ class DecisionModel:
 
     def _predict(self, request, choice_strategy):
         tasks = self.prompt.tasks
+        if choice_strategy != self.choice_strategy:
+            raise ValueError(
+                f"this export uses {self.choice_strategy} choice scoring; select the other strategy before exporting"
+            )
         if self.prompt.joint and choice_strategy != "listwise":
             raise ValueError("joint layout requires listwise choice")
         native, choices = deployment_views(request, choice_strategy, self.prompt)
-        temperatures = (
-            self.temperatures if choice_strategy == self.choice_strategy else {}
-        )
+        temperatures = self.temperatures
         candidates = {wire for options in choices.values() for wire in options.values()}
         answers, token_count = {}, 0
         chunks = self.prompt.render_request(native.get("state"), native["questions"])
@@ -246,10 +246,13 @@ def main(argv=None, *, prog=None):
         parser.error(f"{args.request}: {exc}")
     try:
         model = DecisionModel(
-            args.model, device=args.device, attention_backend=args.attention_backend
+            args.model,
+            device=args.device,
+            attention_backend=args.attention_backend,
+            trust_export_code=getattr(args, "trust_export_code", False),
         )
         print(f"Inference on {model.device}", file=sys.stderr)
-        result = model.predict(request, choice_strategy=args.choice_strategy)
+        result = model.predict(request)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2))

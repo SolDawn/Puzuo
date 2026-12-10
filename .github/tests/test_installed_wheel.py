@@ -37,11 +37,26 @@ class InstalledWheelTests(unittest.TestCase):
         )
 
     def test_installed_components_starters_and_backbones(self):
+        from puzuo.core.component_manifest import DEFAULT_COMPONENT_FILES
+
         package = distribution("puzuo")
         installed = Path(package.locate_file("puzuo")).resolve()
         source = Path(__file__).resolve().parents[2] / "puzuo"
         self.assertNotEqual(installed, source)
-        for folder in ("components", "starters", "schemas"):
+        for name in DEFAULT_COMPONENT_FILES:
+            self.assertEqual(
+                (installed / "components" / name).read_bytes(),
+                (source.parent / "components" / name).read_bytes(),
+            )
+        self.assertEqual(
+            {
+                path.relative_to(installed / "components").as_posix()
+                for path in (installed / "components").rglob("*")
+                if path.is_file() and path.suffix in {".json", ".jinja", ".py"}
+            },
+            DEFAULT_COMPONENT_FILES,
+        )
+        for folder in ("starters", "schemas"):
             for path in (source / folder).rglob("*"):
                 if path.is_file() and path.suffix in {".py", ".jinja", ".json"}:
                     self.assertTrue(
@@ -65,24 +80,39 @@ class InstalledWheelTests(unittest.TestCase):
                     stdout=subprocess.PIPE,
                 ).stdout
 
-            builtins = {
+            defaults = {
                 (row["group"], row["name"])
                 for row in json.loads(run("components", "list", "--json"))
-                if row["source"] == "builtin"
+                if row["path"] is not None
             }
             self.assertTrue(
                 {
                     ("heads", "linear"),
-                    ("readouts", "question-mean"),
                     ("templates", "independent"),
                     ("templates", "joint"),
-                    ("readouts", "question-anchor"),
                     ("labels", "standard"),
                 }
-                <= builtins,
-                builtins,
+                <= defaults,
+                defaults,
             )
-            heads = {name for group, name in builtins if group == "heads"}
+            self.assertEqual(
+                {
+                    row["name"]: row["source"]
+                    for row in json.loads(
+                        run("components", "list", "--kind", "readouts", "--json")
+                    )
+                },
+                dict.fromkeys(
+                    (
+                        "question-mean",
+                        "question-last",
+                        "question-anchor",
+                        "candidate-last",
+                    ),
+                    "core",
+                ),
+            )
+            heads = {name for group, name in defaults if group == "heads"}
             self.assertTrue(
                 {
                     "linear",
@@ -98,16 +128,16 @@ class InstalledWheelTests(unittest.TestCase):
             )
             run("components", "new", "template", "custom-joint", "--layout", "joint")
             template = Path(directory, "components/templates/joint/custom-joint.jinja")
-            self.assertIn(
-                "question.set_score_anchor()", template.read_text(encoding="utf-8")
-            )
+            self.assertIn("question.anchor", template.read_text(encoding="utf-8"))
             run("components", "new", "head", "custom-head")
             rows = json.loads(run("components", "list", "--json"))
             self.assertTrue(
                 any(
                     row["group"] == "heads"
                     and row["name"] == "custom-head"
-                    and row["source"] == "project"
+                    and row["path"]
+                    == str(Path(directory, "components/heads/custom_head.py"))
+                    and "source" not in row
                     for row in rows
                 )
             )

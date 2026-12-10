@@ -1,11 +1,10 @@
 """Run a small offline matrix of expected-compatible and incompatible recipes."""
 
 from dataclasses import dataclass, field
+from inspect import getsource
 import json
 import os
 from pathlib import Path
-from shutil import copytree
-import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -18,26 +17,16 @@ from puzuo.core.catalog import (
     component_files,
     python_code,
 )
-from puzuo.core.extensions import load_extension
-from puzuo.core.readouts import reads_candidates
+from puzuo.core.component_manifest import DEFAULT_COMPONENT_FILES
 from puzuo.core.tasks import CORE_TASKS, read_task_labels
 from puzuo.data.records import jsonl_lines, load_record_json
 from puzuo.recipe.model_directory import load_model
 
 
-class MatrixCandidateReadout:
-    interface_version = 1
-    supports_packed = False
-    requires = {"backbone.packed"}
-
-    def read_candidates(self, hidden, positions):
-        indices = positions.unsqueeze(-1).expand(-1, -1, hidden.shape[-1])
-        return hidden.gather(1, indices)
-
-
 class MatrixCandidateHead:
     interface_version = 1
     candidate_only = True
+    requires = {"backbone.packed"}
 
     def validate(self, options):
         if options:
@@ -285,18 +274,18 @@ CASES = (
         model=candidate_model(template="plain"),
         conflicts=("readout.candidate_positions",),
     ),
+    Case("core-readout-candidate-last", model=candidate_model()),
+    Case("core-readout-question-last", model={"readout": "question-last"}),
     Case(
-        "extension-candidate",
-        model=candidate_model(
-            readout="puzuo-matrix-candidate", head="puzuo-matrix-candidate"
-        ),
+        "project-candidate-head",
+        model=candidate_model(head="puzuo-matrix-candidate"),
         smoke=True,
     ),
     Case(
-        "extension-candidate-needs-backbone",
+        "project-candidate-head-needs-backbone",
         "qwen35",
-        model=candidate_model(readout="puzuo-matrix-candidate"),
-        conflicts=("component.readout.requirements",),
+        model=candidate_model(head="puzuo-matrix-candidate"),
+        conflicts=("component.head.requirements",),
     ),
 )
 
@@ -305,12 +294,16 @@ def bundled_component_cases():
     singular = {
         "templates": "template",
         "heads": "head",
-        "readouts": "readout",
         "labels": "labels",
     }
     for group in sorted(SUFFIXES):
         field = singular[group]
         for file in component_files(BUNDLED_COMPONENTS, group):
+            if (
+                file.path.relative_to(BUNDLED_COMPONENTS).as_posix()
+                not in DEFAULT_COMPONENT_FILES
+            ):
+                continue
             if file.error is not None:
                 raise ValueError(f"{file.path}: {file.error}")
             path = file.path
@@ -318,7 +311,6 @@ def bundled_component_cases():
                 model = {field: name}
                 if (group, name) in {
                     ("templates", "joint"),
-                    ("readouts", "question-anchor"),
                 }:
                     model = {
                         "question_layout": "joint",
@@ -336,10 +328,6 @@ def bundled_component_cases():
                     False,
                 ):
                     model = candidate_model(head=name)
-                elif group == "readouts" and reads_candidates(
-                    instantiate(python_code(group, path, name=name))
-                ):
-                    model = candidate_model(readout=name)
                 smoke = group == "templates" or (
                     group == "heads"
                     and name in {"candidate-mlp", "cosine", "ordinal", "gated-mixture"}
@@ -480,6 +468,7 @@ def make_fixture_models(directory):
 
 
 def write_recipe(directory, case):
+    (directory / "pyproject.toml").touch()
     work = directory / case.name
     work.mkdir()
     component_settings = (
@@ -491,12 +480,11 @@ def write_recipe(directory, case):
         if setting in case.model:
             component_settings[setting] = case.model[setting]
     if component_settings.get("template") == "plain":
-        project = work / "components"
-        copytree(BUNDLED_COMPONENTS, project)
-        (project / "templates/independent/plain.jinja").write_text(
-            "{# puzuo\nname: plain\n-#}{{ state | describe }}", encoding="utf-8"
+        project = directory / "components/templates/independent"
+        project.mkdir(parents=True, exist_ok=True)
+        (project / "plain.jinja").write_text(
+            "{# puzuo\nname: plain\n-#}{{ input.material }}", encoding="utf-8"
         )
-        component_settings["components"] = "components"
     types = case.model.get("types", list(CORE_TASKS))
     questions = {
         "flag": {
@@ -524,6 +512,11 @@ def write_recipe(directory, case):
         json.dumps(
             {
                 **component_settings,
+                **(
+                    {"prompt": {"material_separator": None}}
+                    if component_settings.get("template") == "plain"
+                    else {}
+                ),
                 "question_layout": case.model.get("question_layout", "independent"),
                 "backbone": {
                     "path": str(directory / case.family),
@@ -560,15 +553,21 @@ def smoke_recipe(model):
     previous = set(config.output_dir.glob("v[0-9]*"))
     cli(["train", str(model), "--device", "cpu"])
     (run,) = set(config.output_dir.glob("v[0-9]*")) - previous
-    for command in ("evaluate", "export"):
-        cli([command, str(run), "--device", "cpu"])
+    cli(["evaluate", str(run), "--device", "cpu"])
+    external_head = config.components["head"]["type"] == "puzuo-matrix-candidate"
+    cli(
+        ["export", str(run), "--device", "cpu"]
+        + (["--include-component-code"] if external_head else [])
+    )
     lines = jsonl_lines(config.data_files["validation"])
     try:
         _, record = next(lines)
     finally:
         lines.close()
     request = load_record_json(record)
-    answers = DecisionModel(run / "export", device="cpu").predict(request)["answers"]
+    answers = DecisionModel(
+        run / "export", device="cpu", trust_export_code=external_head
+    ).predict(request)["answers"]
     return {key: answer["type"] for key, answer in answers.items()} == {
         key: question["type"] for key, question in request["questions"].items()
     }
@@ -611,25 +610,18 @@ def run_matrix():
     ):
         work = Path(directory)
         make_fixture_models(work)
-        dist = work / "puzuo_matrix_fixture-1.dist-info"
-        dist.mkdir()
-        (dist / "entry_points.txt").write_text(
-            "[puzuo.readouts]\npuzuo-matrix-candidate = component_matrix:MatrixCandidateReadout\n"
-            "[puzuo.heads]\npuzuo-matrix-candidate = component_matrix:MatrixCandidateHead\n",
-            encoding="utf-8",
+        from puzuo.core.component_manifest import init_components
+
+        init_components(work / "components", BUNDLED_COMPONENTS)
+        heads = work / "components/heads"
+        (heads / "matrix_candidate.py").write_text(
+            getsource(MatrixCandidateHead)
+            + '\nCOMPONENTS = {"puzuo-matrix-candidate": MatrixCandidateHead}\n'
         )
-        sys.path.insert(0, directory)
-        try:
-            results = [
-                case_result(
-                    case.name,
-                    write_recipe(work, case),
-                    case.conflicts,
-                    smoke=case.smoke,
-                )
-                for case in (*CASES, *bundled_component_cases())
-            ]
-        finally:
-            sys.path.remove(directory)
-            load_extension.cache_clear()
+        results = [
+            case_result(
+                case.name, write_recipe(work, case), case.conflicts, smoke=case.smoke
+            )
+            for case in (*CASES, *bundled_component_cases())
+        ]
     return {"ok": all(row["passed"] for row in results), "cases": results}

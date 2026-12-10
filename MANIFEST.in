@@ -8,4 +8,4 @@ include .github/assets/zh-CN/*.svg
 include recipes/example/model.yaml recipes/example/request.json
 include data/example/train.jsonl data/example/validation.jsonl
 recursive-include tests *.py
-include recipes/example/components/heads/example_tanh.py
+include components/heads/example_tanh.py

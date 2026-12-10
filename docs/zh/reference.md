@@ -43,7 +43,6 @@
 | `training` | 否 | 见下表 | 训练参数 |
 | `output` | 否 | `recipes/` 下的配方写到 `outputs/<name>` | 训练产物目录。[路径规则](artifacts.md) |
 | `deployment.choice_strategy` | 否 | 随训练策略 | 评估和部署使用 `listwise` 或 `pointwise` |
-| `components` | 否 | 从配方所在目录向上查找最近的 `components/`，然后使用内置组件 | 组件公开名的解析位置 |
 
 YAML 里**重复键会报错**（包括展开 merge 之前的显式键）。
 
@@ -51,7 +50,6 @@ YAML 里**重复键会报错**（包括展开 merge 之前的显式键）。
 
 ```yaml
 name: order-review
-components: ../../components
 
 backbone:
   path: ../../weights/Qwen3-0.6B
@@ -109,30 +107,20 @@ data:
 
 因果推理时，同一请求的连续分块可以复用完全相同的 token 前缀对应的主干状态。使用 eager 或 SDPA 时，Llama 的 `default` 和 `llama3` 旋转位置编码均支持复用。第一个块填充缓存。在 SDPA 下，后续两段较短的题目可以在一次前向中分别按自己的位置取分，两段之间的注意力相互隔离。Qwen 主干含有全注意力层且采用默认旋转位置编码时也支持复用。双向推理按每个块内的题目重新计算材料的表示。训练每轮直接读取 prepared 分片中已经分词的块。
 
-默认模板为 `joint`，读出为 `question-anchor`，评分头仍为 `linear`。自定义模板可以使用 `material_text` 和 `questions`，每题提供 `id`、`type`、`instructions`、`options`、`options_text`。在模板头声明 `score_anchor`，并在每道题的取分位置调用一次 `q.set_score_anchor()`。它写入声明的标记，并为该题目 ID 记录 token 位置。选择的标记须能被当前分词器编码为单个 token，并能解码回原文。内置模板在[模板头](#template--模板)按主干声明取分锚点。无需材料分隔符。
+默认模板和读出分别是 `joint` 和 `question-anchor`。在配方里声明 `prompt.score_anchor`，在每道题的取分位置放置一次 `question.anchor`。标记必须能经分词器编码为一个 token 并解码回原文。联合提示词无需材料分隔符。[模板变量](components.md#模板)
 
 ```jinja
-{# puzuo
-name: my-joint
-score_anchor: "<|fim_suffix|>"
--#}
-{{ material_text }}
-{% for q in questions %}
-{{ q.instructions }}
-{{ q.options_text }}
-{{ q.set_score_anchor() }}
+{{ input.material }}
+{% for question in questions %}
+{{ question.text }}
+{% for option in question.options %}{{ option.label }}. {{ option.text }}{% endfor %}
+{{ question.anchor }}
 {% endfor %}
 ```
 
-超出 `data.max_prompt_tokens` 时按题目顺序递归对半拆组，每块保留完整材料和所有候选；不同块中的题目互不可见。单题加材料仍超限时报错。联合布局支持 listwise 选择和选项打乱。共享前缀训练、pointwise 展开和成对选择题增强使用独立布局。
-
 ## 组件引用写法
 
-模型 YAML 通过公开名称选择 `template`、`readout`、`head` 和 `labels`。四类组件都可以放在 `components` 指定的目录中。评分头和读出也可以由已安装的 Python 包注册。目录中的声明优先于同名的已安装扩展。
-
-模板和标签表使用公开名。Python 组件接受名字或含 `name` 和 `options` 的映射。
-
-项目组件目录默认按项目声明、内置组件、已安装的 Python 扩展依次解析。需要跳过内置组件时设置 `components: {path: ./components, mode: standalone}`。`components list/check --dir ./components --mode standalone` 使用相同规则。
+`readout` 直接填写核心读出名称。`template`、`head` 和 `labels` 按公开名选择。项目有根目录 `components/` 时，这三个类别统一从该目录加载。`head` 也接受带 `name` 和 `options` 的映射。[组件查找规则](components.md#项目根目录)
 
 训练视图由 `data.choice_strategy` 选择。验证、评估、校准和导出推理共用 `deployment.choice_strategy`。训练使用 `pointwise` 时默认继承该值，使用 `listwise` 或 `both` 时默认部署为 `listwise`。可显式设为 `deployment: {choice_strategy: pointwise}`。指标和逐题预测按原始问题 ID 汇总，每道选择题计一次。
 
@@ -207,13 +195,7 @@ template: independent
 
 渲染结果就是完整提示词。角色标记、可见分隔符和取分锚点都写在模板里。要使用 tokenizer 提供的角色格式，可以在文件内用 `{% call chat() %}` 包住正文。
 
-在文件顶部的 `{# puzuo ... -#}` 注释里声明标记。声明 `material_separator` 后，分隔符必须在渲染结果中恰好出现一次，且与 `score_anchor` 不同。`prefix` 和 `blocks` 在分隔符之后划分 attention。使用 `question-last` 时，在正文末尾放置 `{{ question.set_score_anchor() }}`，渲染后标记必须是唯一的末尾 token。联合模板在每道题的取分位置调用同一个方法。内置 `independent` 使用 `<material_end>` 作为分隔符。
-
-[模板写法](components.md#模板)
-
-`score_anchor` 可以是一个字符串，也可以按权重的 `model_type` 分别指定，并用 `default` 设置默认值。Llama 的内置模板和 Qwen 的内置联合模板需要分词器提供对话模板。BERT、Mistral、Phi-3/4 和 Gemma 3 的内置模板使用纯文本，分别以 `[SEP]`、`</s>`、`<|endoftext|>` 和 `<eos>` 为取分锚点。Llama 使用 `<|reserved_special_token_0|>`，Qwen 使用 `<|fim_suffix|>`。Llama 的独立题可以使用 `training.shared_prefix_training: true`，支持 SDPA 下的 `causal`、`prefix` 和 `blocks`，读出可选 `question-last` 或 `question-mean`。
-
----
+通过配方里的 `prompt.score_anchor` 和 `prompt.material_separator` 覆盖内置默认值。取分锚点支持字符串或按 `model_type` 配置的映射，可添加 `default`。`prompt.binary_text` 配置逐候选视图生成的二选一展示文案。[提示词配置和模板变量](components.md#模板)
 
 ## readout · 读出
 
@@ -228,7 +210,6 @@ readout: question-mean
 | `question-mean` | 提示词有效 token 的平均表示 | 是 | 整题打分 |
 | `candidate-last` | 每个候选末尾的 token | 否 | 逐候选打分 |
 
-内置读出**不接受选项**。自定义读出若实现 `configure(options)`，就可以通过 `readout.options` 传参。
 
 逐候选读出的硬性前提（`check` 会逐项校验）：
 
@@ -353,7 +334,7 @@ FSDP 按主干声明的 Transformer 层边界分组。对按样本选择的重�
 
 PiSSA 通过 PEFT 的公开接口初始化和读写适配器。每个训练版本保存一份初始 A/B 因子和缩放系数。续训、评测和导出时，Puzuo 校验 SHA-256，用这些因子重建主干残差。支持的 PEFT 范围为 `>=0.20.0,<0.23`，CI 分别覆盖支持范围两端的版本。
 
-`trainable: head` 以 `backbone.path` 的主干为起点。要使用已经训练过的主干，把这个路径指向上一版的 `export/`。首次训练在共享缓存中写入按题索引的 FP32 读出向量，此后换 Head、学习率或轮数可以直接读取。主干权重、输入数据、分词器、模板、读出实现、注意力后端、设备类型或执行精度变化会重新提取。缓存清理后可从 run 的 prepared 分片和原主干重建。
+`trainable: head` 以 `backbone.path` 的主干为起点。要使用已经训练过的主干，把这个路径指向上一版的 `export/`。首次训练在共享缓存中写入按题索引的 FP32 读出向量，此后换 Head、学习率或轮数可以直接读取。主干权重、输入数据、分词器、模板、读出实现、注意力后端、设备类型或执行精度变化会重新提取。缓存清理后可用准备好的分片和原主干重建。缓存中的分片被清理后，可以用原始 JSONL 重建。
 
 `optimize_for` 仅影响训练。框架会按组件能力选择共享前缀，并在支持的 CUDA 设备上启用 BF16。在兼容显卡和匹配的 flash-attn 环境下，Llama、Qwen2 和稠密 Qwen3 可以在支持的因果或双向注意力配置中跳过填充。使用绝对位置编码的 BERT 在双向模式下也可走这条路径。每个联合块保留自己的位置编号和注意力边界。其他组合走常规后端，实际后端可在训练汇总中查看。
 
@@ -448,7 +429,7 @@ CUDA 上训练主干时，选了预设且省略 `batch_size`，框架会根据�
 | `blocks` | **双向** | **双向**（单题内） | 全部解码器与编码器 |
 | `bidirectional` | 双向 | 同一块内的所有题目互相可见 | 所有内置文本主干（SDPA） |
 
-`prefix` 和 `blocks` 在模板声明的 `material_separator` 文本之后划分注意力。Mistral、Phi-3/4 和 Gemma 3 保留 checkpoint 的因果滑动窗口（如有）。存在滑动窗口时，`causal` 使用独立序列并保留 SDPA 默认后端，`prefix` 和 `blocks` 使用框架显式掩码并支持共享前缀。
+`prefix` 和 `blocks` 在 `prompt.material_separator` 文本之后划分注意力。Mistral、Phi-3/4 和 Gemma 3 保留 checkpoint 的因果滑动窗口（如有）。存在滑动窗口时，`causal` 使用独立序列并保留 SDPA 默认后端，`prefix` 和 `blocks` 使用框架显式掩码并支持共享前缀。
 
 Qwen3.5 的 `causal` 直接使用 Transformers 的原生前向。`prefix` 和 `blocks` 的双向可见性由全注意力层实现，Gated DeltaNet 层按因果顺序执行卷积和递推。使用这两种模式时，可以开启 `training.shared_prefix_training` 并选用支持共享材料的读出，例如 `question-last`。每道题从材料结束时各自独立的卷积状态和递推状态开始。两种模式都使用 SDPA。
 
@@ -466,7 +447,7 @@ Qwen3.5 的 `causal` 直接使用 Transformers 的原生前向。`prefix` 和 `b
 | `noul` | `A`、`B` | 2 |
 | `score` | `A`–`J` | 10 |
 
-`choice` 返回业务选项 ID 和各选项概率。`noul` 的 `A` 对应 `false`、`B` 对应 `true`，返回 `B` 的概率。`score` 返回按等级下标索引的各档概率，以及用 `0、1、2…` 加权得到的分数。各选项文案来自样本的 `criteria`。
+`choice` 返回业务选项 ID 和各选项概率。`noul` 的 `A` 对应 `false`、`B` 对应 `true`，返回 `B` 的概率。`score` 返回按等级下标索引的各档概率，以及用 `0、1、2…` 加权得到的分数。选项文案来自请求的 `criteria`，每道 `noul` 都必须提供 `false` 和 `true` 两种描述。
 
 ```yaml
 types: [choice]

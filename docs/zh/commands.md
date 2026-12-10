@@ -90,13 +90,9 @@ check → train → export → infer
 puzuo components --help
 ```
 
-### `--dir` 的默认值
+### 项目根目录
 
-| 子命令 | 默认目录 |
-| --- | --- |
-| `list`、`check` | 从工作目录向上查找最近的 `components/`，找不到时使用内置组件 |
-| `new`、`status`、`update` | 从工作目录向上查找最近的项目 `components/`，找不到时使用 `./components` |
-| `init` | `./components` |
+组件命令统一使用项目根目录的 `components/`。目录尚不存在时，`list` 和 `check` 查看内置组件，`new` 会先初始化整套组件。[目录查找规则](components.md#项目根目录)
 
 `list` 和 `check` 把实际查询的目录输出到 stderr，`--json` 的结果写入 stdout。
 
@@ -106,7 +102,7 @@ puzuo components --help
 
 ```bash
 puzuo components list --kind backbones
-puzuo components list --kind heads --dir ./components --json
+puzuo components list --kind heads --json
 ```
 
 | 参数 | 说明 |
@@ -114,12 +110,12 @@ puzuo components list --kind heads --dir ./components --json
 | `--kind` | `heads`/`labels`/`readouts`/`templates`/`types`/`backbones` |
 | `--json` | 输出 JSON 数组 |
 
-表格列：`Group`、`Component`、`Interface`（接口版本号）、`Source`（内置组件、项目组件目录或已安装扩展）、`Path`。解析失败的文件显示为 `[invalid]` 并附错误原因。
+组件表格显示分组、注册名、接口版本和文件路径。解析失败的文件显示为 `[invalid]` 并附错误原因。
 
 ### `components check`
 
 ```bash
-puzuo components check --dir ./components --json
+puzuo components check --json
 ```
 
 不需要权重，逐个导入并校验组件的接口版本、`COMPONENTS` 声明、名称唯一性、选项校验函数。输出 `Checked N components` 或 `Checked N/M components; K failed`。JSON 的 `issues` 记录校验错误。
@@ -129,7 +125,7 @@ puzuo components check --dir ./components --json
 ### `components init`
 
 ```bash
-puzuo components init --dir ./components
+puzuo components init
 ```
 
 把随包内置组件整份复制到新目录，并写入 `components.yaml` 基线，记录组件公开名、源码位置、文件 SHA-256 和来源版本。目标目录必须不存在。项目中的配方会自动发现这个目录。
@@ -139,7 +135,7 @@ puzuo components init --dir ./components
 加 `--diff` 可查看具体文件差异。
 
 ```bash
-puzuo components status --dir ./components --json
+puzuo components status --json
 ```
 
 三方对比：**本地当前内容** vs **本地基线** vs **当前随包内置组件**。输出：
@@ -150,7 +146,7 @@ Recorded release: 0.1.0
 Bundled release: 0.1.0
 renamed-local        heads/old.py -> heads/new.py (my-head)
 modified-locally     heads/mlp.py
-removed-in-bundle    readouts/legacy.py
+removed-in-bundle    heads/legacy.py
 ```
 
 状态含义：
@@ -167,8 +163,8 @@ removed-in-bundle    readouts/legacy.py
 ### `components update`
 
 ```bash
-puzuo components update --dir ./components
-puzuo components update --dir ./components --prune
+puzuo components update
+puzuo components update --prune
 ```
 
 | 参数 | 说明 |
@@ -191,7 +187,7 @@ puzuo components update --dir ./components --prune
 ### `components new`
 
 ```bash
-puzuo components new head my-tanh --dir ./components
+puzuo components new head my-tanh
 ```
 
 | 参数 | 说明 |
@@ -203,13 +199,12 @@ puzuo components new head my-tanh --dir ./components
 | kind | 拷贝自 | 说明 |
 | --- | --- | --- |
 | `head` | `starters/head.py.jinja` | 线性评分头 |
-| `readout` | `starters/readout.py.jinja` | 平均池化读出 |
 | `template` | `templates/independent/independent.jinja` / `templates/joint/joint.jinja` | Jinja 模板 |
 | `labels` | `labels/standard.json` | 答案代号表 |
 
 命令会显示创建的文件路径和对应的 `model.yaml` 写法。
 
-在项目根目录运行 `puzuo components new template my-prompt`，再在 `recipes/order-review/model.yaml` 中填写 `template: my-prompt`。只添加一个模板可以直接运行这个命令。如需显式固定该目录，在这份配方中写 `components: ../../components`。
+在项目根目录运行 `puzuo components new template my-prompt`，再在 `recipes/order-review/model.yaml` 中填写 `template: my-prompt`。只添加一个模板可以直接运行这个命令。
 
 创建联合模板用 `puzuo components new template my-joint --layout joint`，文件位于 `components/templates/joint/my-joint.jinja`。在模型配方中设置 `question_layout: joint` 和 `template: my-joint` 即可选用。
 
@@ -334,13 +329,13 @@ puzuo check ./recipes/order-review/model.yaml --split validation --line 37
 ```
 order-review  /path/to/recipes/order-review
 output             /path/to/outputs/order-review
-components  /path/to/puzuo/components
+components  /path/to/project/components
 backbone  /path/to/weights/Qwen3-0.6B  (qwen3)
 attention causal
 tasks     noul, choice, score
 ...
-readouts/question-mean        bundled (default)
-heads/linear                   bundled (default)
+readouts/question-mean        core (default)
+heads/linear                   component (default)
 ...
 Sample 1, question needs_review (287 tokens)
 <完整渲染后的提示词>
@@ -360,7 +355,7 @@ JSON 报告的关键字段：
 | `capabilities` | 五类组件各自的 `provides` / `requires` 能力清单与接口版本 |
 | `component_sources` | 各组件的公开名、来源和选择方式（显式或默认） |
 | `sources` | 每类组件的实际源文件路径 |
-| `extensions` | 外部组件的路径或 entry point 来源 |
+| `extensions` | 所选评分头的路径和指纹 |
 | `samples` | 每条样本每个问题的 `prompt`、`tokens`、`rows`、`options` |
 
 取分位置字段按读出类型出现其中一种：
@@ -393,7 +388,7 @@ puzuo check ./recipes/order-review/model.yaml || exit 1
 
 首次训练会逐个读取主干权重分片和索引文件，计算 SHA-256。以后用同一主干目录新建训练版本时，只对新增或变动的文件重新计算。清理 `verified-weights` 缓存后，下次新建版本会重新校验全部权重。每个训练版本都保存自己的权重指纹。
 
-交互终端显示进度条，重定向时按 `training.logging_steps` 输出文本。每个版本保留 `train.log` 和逐步指标 `metrics.jsonl`。
+交互终端显示进度条，重定向时按 `training.logging_steps` 输出文本。每个版本保留 `logs/train.log` 和逐步指标 `logs/metrics.jsonl`。
 
 ```bash
 puzuo train ./recipes/order-review/model.yaml
@@ -458,7 +453,7 @@ puzuo runs show outputs/order-review/v3
 
 默认从工作目录向下查找，也可指定项目或输出目录。结果包含每个有 `run.yaml` 快照的版本、最新检查点已保存的优化器步数、该检查点是否具备续训文件、默认导出目录 `export/` 及评测报告。实际续训时还会核对输入和环境。命令从版本根目录和 `reports/` 识别本次运行的 JSON 评测报告。用 `evaluate --output` 保存到其他位置时，框架会在可写的版本目录中记录报告位置。仅输出到终端的评测没有报告文件。
 
-`runs show` 读取 `metrics.jsonl` 中最近记录的更新步数、loss 和吞吐，同时显示各个 prepared 视图的逻辑大小，并按报告中记录的 UTC 保存时间 `saved_at` 选择最近一次已保存评测。摘要单独列出评测的 checkpoint 步数，按分片和题型显示题数、准确率和实际使用的温度。`score` 还显示等级期望值的平均绝对误差。运行 `puzuo evaluate outputs/order-review/v3 --output outputs/order-review/v3/reports/validation.json` 即可保存一份供此处查看的报告。
+`runs show` 读取 `logs/metrics.jsonl` 中最近记录的更新步数、loss 和吞吐，同时显示各个 prepared 视图的逻辑大小，并按报告中记录的 UTC 保存时间 `saved_at` 选择最近一次已保存评测。摘要单独列出评测的 checkpoint 步数，按分片和题型显示题数、准确率和实际使用的温度。`score` 还显示等级期望值的平均绝对误差。运行 `puzuo evaluate outputs/order-review/v3 --output outputs/order-review/v3/reports/validation.json` 即可保存一份供此处查看的报告。
 
 ## `cache`
 
@@ -470,7 +465,7 @@ puzuo cache prune --older-than 30 --dry-run
 puzuo cache prune --older-than 30
 ```
 
-统计当前 Puzuo 缓存中已发布条目的数量和文件字节数，按 `prepared` 分词数据、`features` 固定主干读出特征和 `verified-weights` 权重校验记录分组。默认清理文件最后修改时间距今至少 30 天的条目。`--older-than 0` 选择所有年龄的条目，`--kind prepared`、`--kind features` 或 `--kind verified-weights` 可限定类别。用 `--dry-run` 预览数量和字节数。实际清理需要独占访问，正在使用缓存的任务会阻止删除。缓存跨项目共享。显示的字节数是选中条目的逻辑大小。清理后各个 run 仍持有自己的分片文件。
+统计当前 Puzuo 缓存中已发布条目的数量和文件字节数，按 `prepared` 分词数据、`features` 固定主干读出特征和 `verified-weights` 权重校验记录分组。默认清理文件最后修改时间距今至少 30 天的条目。`--older-than 0` 选择所有年龄的条目，`--kind prepared`、`--kind features` 或 `--kind verified-weights` 可限定类别。用 `--dry-run` 预览数量和字节数。实际清理需要独占访问，正在使用缓存的任务会阻止删除。缓存跨项目共享。显示的字节数是选中条目的逻辑大小。带数据快照的 run 在清理后仍持有自己的分片文件。
 
 ## `evaluate` · 评测与温度校准
 
@@ -576,7 +571,6 @@ puzuo infer --model ./deploy/order-review --request ./request.json --device cpu
 | `--model` | 必填 | 导出后的模型目录，如 `v1/export/` |
 | `--request` | 必填 | 一条 JSON 请求文件 |
 | `--device` | 自动 | `cuda:0` / `cpu` 等 |
-| `--choice-strategy` | `deployment.choice_strategy` | `listwise` 或 `pointwise` |
 | `--attention-backend` | `sdpa` | 选择当前设备支持的推理实现 |
 
 显式改变部署策略时使用单位温度。
@@ -654,14 +648,14 @@ puzuo infer --model ./deploy/order-review --request ./request.json --device cpu
 from puzuo.inference import DecisionModel
 
 model = DecisionModel("./deploy/order-review", device="cpu")
-result = model.predict(request, choice_strategy="listwise")
+result = model.predict(request)
 ```
 
 `DecisionModel` 加载一次可反复 `predict`，不必每题重新加载。
 
 ### pointwise 推理
 
-`--choice-strategy pointwise` 会把每道 choice 题拆成「这个选项对不对」的多个二分类，各自打分后用 logit 差做 softmax 聚合回原问题。它更慢（选项数倍的前向），但在选项很多、训练时也用了 pointwise 的场景下可能更稳。聚合逻辑与训练期一致。
+配方设为 `deployment.choice_strategy: pointwise` 后，导出的模型把每道 choice 题拆成多个逐选项二分类，各自打分后用 logit 差做 softmax 聚合回原问题。聚合逻辑与训练期一致。
 
 ---
 

@@ -117,12 +117,12 @@ def initialize_run(definition, base, args, distributed):
     if loaded is None:
         plan = assemble(definition.experiment, base)
         validation = (
-            run_split(root, lock, "validation")
+            run_split(root, lock, "validation", base=base)
             if config["eval_steps"] is not None
             else None
         )
         loaded = load_training_data(
-            run_split(root, lock, "train"), validation, plan, base, config
+            run_split(root, lock, "train", base=base), validation, plan, base, config
         )
     if hashlib.sha256(plan.content).hexdigest() != lock["decision_sha256"]:
         raise ValueError("the resolved model differs from the run definition")
@@ -534,9 +534,11 @@ def resume_snapshot(args, parent, saved, base, config, distributed, code):
     validate_attention_backend(
         profile, spec["attention"], config["attention_backend"], distributed.device
     )
-    train = run_split(parent, saved, "train")
+    train = run_split(parent, saved, "train", base=base)
     validation = (
-        run_split(parent, saved, "validation") if config["eval_steps"] else None
+        run_split(parent, saved, "validation", base=base)
+        if config["eval_steps"]
+        else None
     )
     loaded = load_training_data(train, validation, plan, base, config)
     budget = full_memory_budget(config, distributed)
@@ -552,7 +554,8 @@ def resume_snapshot(args, parent, saved, base, config, distributed, code):
                 "resumed_from": str(args.resume),
             }
             views = {
-                view: saved_view(parent, saved, view) for view in saved["prepared"]
+                view: saved_view(parent, saved, view, base=base)
+                for view in saved["prepared"]
             }
             result = (str(write_run(parent.parent, identity, code, views)), None)
         except ASSEMBLY_ERRORS as exc:
@@ -586,6 +589,9 @@ def run_training(args, base, config, distributed, initialized, started):
                             distributed.device,
                             saved,
                             plan.component_code,
+                            include_component_code=config.get(
+                                "export_include_component_code", False
+                            ),
                         )
                     except ASSEMBLY_ERRORS as exc:
                         raise RuntimeError(
@@ -608,8 +614,10 @@ def run_training(args, base, config, distributed, initialized, started):
 
     if distributed.rank == 0:
         with (
-            (root / "train.log").open("x", encoding="utf-8", buffering=1) as log,
-            (root / "metrics.jsonl").open(
+            (root / "logs" / "train.log").open(
+                "x", encoding="utf-8", buffering=1
+            ) as log,
+            (root / "logs" / "metrics.jsonl").open(
                 "x", encoding="utf-8", buffering=1
             ) as metrics_file,
         ):

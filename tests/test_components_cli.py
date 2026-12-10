@@ -7,14 +7,13 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from shutil import copytree
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from puzuo import __version__
 from puzuo.cli import main
 from puzuo.core import catalog
+from puzuo.core.component_manifest import init_components
 from puzuo.recipe.configuration import definition, file_sha256
 from puzuo.recipe.model_directory import load_model
 
@@ -24,15 +23,16 @@ class ComponentCommandTests(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        (self.root / "pyproject.toml").touch()
         self.component_dir = self.root / "components"
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
 
     def components_command(self, command, *args, expected=0):
         arguments = [
             "components",
             command,
             *map(str, args),
-            "--dir",
-            str(self.component_dir),
         ]
         with (
             redirect_stdout(StringIO()) as output,
@@ -53,7 +53,13 @@ from puzuo.cli import main
 main(['components', 'list'])
 main(['components', 'check'])
 """
-        subprocess.run([sys.executable, "-c", script], check=True, capture_output=True)
+        repo = Path(__file__).resolve().parents[1]
+        subprocess.run(
+            [sys.executable, "-c", script],
+            check=True,
+            capture_output=True,
+            env={**os.environ, "PYTHONPATH": str(repo)},
+        )
 
     def test_components_command_help(self):
         with (
@@ -67,7 +73,7 @@ main(['components', 'check'])
     def test_templates_are_selected_by_public_name_and_grouped_by_layout(self):
         self.components_command("new", "template", "my-joint", "--layout", "joint")
         path = self.component_dir / "templates/joint/my-joint.jinja"
-        self.assertIn("question.set_score_anchor()", path.read_text())
+        self.assertIn("question.anchor", path.read_text())
         rows = json.loads(
             self.components_command("list", "--kind", "templates", "--json")
         )
@@ -89,13 +95,13 @@ main(['components', 'check'])
         ):
             load_model(recipe)
         wrong_dir = path.parents[1] / "independent"
-        wrong_dir.mkdir()
         path.rename(wrong_dir / path.name)
         self.assertIn(
             "expected templates/joint/", self.components_command("check", expected=2)
         )
         loose = path.parents[1] / "override.jinja"
-        loose.write_text("{# puzuo\nname: independent\n-#}{{ material_text }}")
+        loose.write_text("{# puzuo\nname: loose\n-#}{{ input.material }}")
+        recipe.write_text("template: loose\ndata: {train: train.jsonl}\n")
         with self.assertRaisesRegex(ValueError, "place the template in"):
             load_model(recipe)
 
@@ -128,10 +134,38 @@ main(['components', 'check'])
                     json.loads(output.getvalue())["directory"], str(self.component_dir)
                 )
 
+    def test_editing_a_default_head_preserves_its_registration(self):
+        init_components(self.component_dir, catalog.BUNDLED_COMPONENTS)
+        recipe = self.root / "model.yaml"
+        recipe.write_text("head: linear\n")
+        with patch.object(catalog, "BUNDLED_COMPONENTS", self.component_dir):
+            model = load_model(recipe, require_train=False)
+            listing = json.loads(
+                self.components_command("list", "--kind", "heads", "--json")
+            )
+            original = model.experiment.component_code["heads", "linear"]
+            with model.sources["head"].open("a") as head_file:
+                head_file.write("\n# Project customization\n")
+            edited = load_model(recipe, require_train=False)
+            changed = edited.experiment.component_code["heads", "linear"]
+            self.assertNotEqual(original.fingerprint(), changed.fingerprint())
+            self.assertEqual(
+                json.loads(
+                    self.components_command("list", "--kind", "heads", "--json")
+                ),
+                listing,
+            )
+            self.assertTrue(all("source" not in row for row in listing))
+            copy_dir = self.root / "copy"
+            init_components(copy_dir, self.component_dir)
+            self.assertEqual(
+                (copy_dir / "heads/linear.py").read_bytes(), changed.entry.read_bytes()
+            )
+
     def test_updates_preserve_edits_deletions_and_upstream_removals(self):
         bundled = self.root / "bundled"
-        copytree(catalog.BUNDLED_COMPONENTS, bundled)
-        removed = "readouts/question_last.py"
+        init_components(bundled, catalog.BUNDLED_COMPONENTS)
+        removed = "heads/cosine.py"
         with patch.object(catalog, "BUNDLED_COMPONENTS", bundled):
             self.components_command("init")
             manifest = self.component_dir / "components.yaml"
@@ -149,7 +183,7 @@ main(['components', 'check'])
 
             untouched = "heads/linear.py"
             edited = "heads/mlp.py"
-            local_only_edit = "readouts/question_mean.py"
+            local_only_edit = "heads/mixture.py"
             deleted = "templates/independent/independent.jinja"
             addition = "templates/independent/new.jinja"
             for name in (edited, local_only_edit):
@@ -160,7 +194,9 @@ main(['components', 'check'])
             for name in (untouched, edited, deleted):
                 with (bundled / name).open("a") as stream:
                     stream.write("# release change\n")
-            (bundled / addition).write_text("{# puzuo\nname: new\n-#}{{ state }}")
+            (bundled / addition).write_text(
+                "{# puzuo\nname: new\n-#}{{ input.material }}"
+            )
 
             status = json.loads(self.components_command("status", "--json"))
             statuses = {row["path"]: row["status"] for row in status["files"]}
@@ -226,7 +262,7 @@ main(['components', 'check'])
 
     def test_prune_removes_only_unchanged_copies_of_upstream_removals(self):
         bundled = self.root / "bundled"
-        copytree(catalog.BUNDLED_COMPONENTS, bundled)
+        init_components(bundled, catalog.BUNDLED_COMPONENTS)
         removed, edited, blocked = "heads/linear.py", "heads/mlp.py", "heads/cosine.py"
         with patch.object(catalog, "BUNDLED_COMPONENTS", bundled):
             self.components_command("init")
@@ -292,7 +328,7 @@ main(['components', 'check'])
         self.assertFalse((self.component_dir / "heads/mlp.py").exists())
 
         bundled = self.root / "bundled"
-        copytree(catalog.BUNDLED_COMPONENTS, bundled)
+        init_components(bundled, catalog.BUNDLED_COMPONENTS)
         (bundled / "heads/linear.py").unlink()
         with patch.object(catalog, "BUNDLED_COMPONENTS", bundled):
             self.components_command("update", "--prune")
@@ -341,7 +377,7 @@ main(['components', 'check'])
             renamed.read_text().endswith("# local edit after moving the component\n")
         )
         bundled = self.root / "bundled"
-        copytree(catalog.BUNDLED_COMPONENTS, bundled)
+        init_components(bundled, catalog.BUNDLED_COMPONENTS)
         upstream = bundled / original_path
         upstream.write_text(upstream.read_text() + "\n# upstream edit\n")
         with patch.object(catalog, "BUNDLED_COMPONENTS", bundled):
@@ -355,7 +391,7 @@ main(['components', 'check'])
 
     def test_status_reports_unchanged_renamed_package_after_upstream_removal(self):
         bundled = self.root / "bundled"
-        copytree(catalog.BUNDLED_COMPONENTS, bundled)
+        init_components(bundled, catalog.BUNDLED_COMPONENTS)
         original = "heads/sample.py"
         with (bundled / original).open("w") as stream:
             stream.write(
@@ -388,7 +424,7 @@ main(['components', 'check'])
 
     def test_update_detects_the_same_declared_name_at_different_paths(self):
         bundled = self.root / "bundled"
-        copytree(catalog.BUNDLED_COMPONENTS, bundled)
+        init_components(bundled, catalog.BUNDLED_COMPONENTS)
         module = bundled / "heads/linear.py"
         package_entry = module.with_suffix("") / "__init__.py"
         package_entry.parent.mkdir()
@@ -418,12 +454,11 @@ main(['components', 'check'])
             self.assertFalse((self.component_dir / "heads/linear/__init__.py").exists())
             self.assertTrue((self.component_dir / "heads/moved_head.py").is_file())
 
-    def test_scaffold_generates_valid_components_and_listing_shows_source_version(self):
+    def test_scaffold_generates_valid_components_and_listing_shows_paths(self):
         self.components_command("init")
         starters = {
             "head": ("my-tanh", "heads/my_tanh.py"),
             "template": ("my-review", "templates/independent/my-review.jinja"),
-            "readout": ("my-mean", "readouts/my_mean.py"),
             "labels": ("my-labels", "labels/my-labels.json"),
         }
         for kind, (name, path) in starters.items():
@@ -434,15 +469,20 @@ main(['components', 'check'])
                 )
                 self.assertTrue((self.component_dir / path).is_file())
                 self.components_command("new", kind, name, expected=2)
-        with redirect_stdout(StringIO()) as output:
-            main(["components", "list", "--kind", "heads"])
-        self.assertIn(f"[builtin {__version__}]", output.getvalue())
-        self.assertIn("[project]", self.components_command("list", "--kind", "heads"))
+        with patch.object(Path, "cwd", return_value=self.root / "other-project"):
+            (self.root / "other-project").mkdir()
+            (self.root / "other-project/pyproject.toml").touch()
+            with redirect_stdout(StringIO()) as output:
+                main(["components", "list", "--kind", "heads"])
+            self.assertIn(
+                str(catalog.BUNDLED_COMPONENTS / "heads/linear.py"), output.getvalue()
+            )
+        listing = self.components_command("list", "--kind", "heads")
+        self.assertIn(str(self.component_dir / "heads/my_tanh.py"), listing)
+        self.assertNotIn("Source", listing)
         self.assertIn("my-labels", self.components_command("list", "--kind", "labels"))
         config = self.root / "model.yaml"
-        config.write_text(
-            "components: ./components\ntemplate: my-review\ndata: {train: train.jsonl}\n"
-        )
+        config.write_text("template: my-review\ndata: {train: train.jsonl}\n")
         config.write_text(config.read_text() + "types: [noul, score]\n")
         self.assertEqual(
             load_model(self.root).experiment.components["types"], ["noul", "score"]
@@ -490,7 +530,9 @@ main(['components', 'check'])
         }
         self.assertNotIn("example-tanh", listed)
         self.assertIn("my-tanh", listed)
-        self.assertEqual(listed["linear"]["source"], "project")
+        self.assertEqual(
+            listed["linear"]["path"], str(self.component_dir / "heads/linear.py")
+        )
         self.assertEqual(listed["bad-version"]["interface_version"], 2)
         self.assertIn("broken", listed)
 
@@ -526,20 +568,17 @@ main(['components', 'check'])
     ):
         self.components_command("init")
         self.components_command("new", "head", "my-head")
-        self.components_command("new", "readout", "my-head")
         original = self.component_dir / "heads/my_head.py"
         moved = original.with_name("project_implementation.py")
         original.rename(moved)
         moved.write_text(moved.read_text().replace("MyHead", "ProjectHead"))
         manifest = self.root / "model.yaml"
         manifest.write_text(
-            "components: ./components\nhead: my-head\nreadout: my-head\ndata: {train: train.jsonl}\n"
+            "head: my-head\nreadout: question-mean\ndata: {train: train.jsonl}\n"
         )
         model = load_model(self.root)
         self.assertEqual(model.sources["head"], moved)
-        self.assertEqual(
-            model.sources["readout"], self.component_dir / "readouts/my_head.py"
-        )
+        self.assertNotIn("readout", model.sources)
         self.assertIn(str(moved), self.components_command("list", "--kind", "heads"))
         self.components_command("check")
 
@@ -557,9 +596,11 @@ main(['components', 'check'])
         self.components_command("init")
         shared = self.component_dir / "heads/variants.py"
         shared.write_text(
-            "from puzuo.components.heads.linear import LinearHead\n"
-            "from puzuo.components.heads.mlp import MLPHead\n"
-            'COMPONENTS = {"fast-head": LinearHead, "wide-head": MLPHead}\n'
+            (self.component_dir / "heads/linear.py").read_text()
+            + "\n"
+            + (self.component_dir / "heads/mlp.py").read_text()
+            + "\n"
+            + 'COMPONENTS = {"fast-head": LinearHead, "wide-head": MLPHead}\n'
         )
         listed = json.loads(
             self.components_command("list", "--kind", "heads", "--json")
@@ -570,7 +611,7 @@ main(['components', 'check'])
         )
         self.components_command("check")
 
-        config = {"components": "./components", "data": {"train": "train.jsonl"}}
+        config = {"data": {"train": "train.jsonl"}}
         manifest = self.root / "model.yaml"
         for name in ("fast-head", "wide-head"):
             for ref in (name, {"name": name, "options": {}}):
@@ -625,7 +666,7 @@ main(['components', 'check'])
         self.assertIn("invalid Python component", invalid["error"])
 
         manifest = self.root / "model.yaml"
-        config = {"components": "./components", "data": {"train": "train.jsonl"}}
+        config = {"data": {"train": "train.jsonl"}}
         manifest.write_text(json.dumps({**config, "head": "missing-head"}))
         with self.assertRaisesRegex(ValueError, "missing-head was not found") as error:
             load_model(self.root)
@@ -647,8 +688,6 @@ main(['components', 'check'])
                     "new",
                     "head",
                     "my-head",
-                    "--dir",
-                    str(self.component_dir),
                 ]
             )
         self.assertIn(
@@ -667,8 +706,6 @@ main(['components', 'check'])
                     "new",
                     "head",
                     "my-head",
-                    "--dir",
-                    str(self.component_dir),
                 ]
             )
         self.assertEqual(failure.exception.code, 2)
@@ -678,7 +715,7 @@ main(['components', 'check'])
         self.components_command("init")
         project = self.root / "model"
         project.mkdir()
-        config = {"components": "../components", "data": {"train": "train.jsonl"}}
+        config = {"data": {"train": "train.jsonl"}}
         manifest = project / "model.yaml"
         labels = {"choice": ["甲", "乙", "丙"]}
         shared = self.component_dir / "labels/custom.json"
@@ -712,10 +749,7 @@ main(['components', 'check'])
     def test_named_data_components_survive_renames_and_report_duplicates(self):
         self.components_command("init")
         recipe = self.root / "model.yaml"
-        recipe.write_text(
-            "components: {path: ./components, mode: standalone}\n"
-            "template: independent\ndata: {train: train.jsonl}\n"
-        )
+        recipe.write_text("template: independent\ndata: {train: train.jsonl}\n")
         cases = {
             "template": "templates/independent/independent.jinja",
             "labels": "labels/standard.json",
@@ -763,7 +797,7 @@ main(['components', 'check'])
                 load_model(recipe)
             moved.write_bytes(declared)
 
-        recipe.write_text("components: ./components\ndata: {train: train.jsonl}\n")
+        recipe.write_text("data: {train: train.jsonl}\n")
         for override in (
             {"template": "./moved.jinja"},
             {"labels": "./moved.json"},
@@ -772,7 +806,6 @@ main(['components', 'check'])
             recipe.write_text(
                 json.dumps(
                     {
-                        "components": "./components",
                         "data": {"train": "train.jsonl"},
                         **override,
                     }
@@ -799,7 +832,7 @@ main(['components', 'check'])
         from puzuo.core import component_manifest
 
         bundled = self.root / "bundled"
-        copytree(catalog.BUNDLED_COMPONENTS, bundled)
+        init_components(bundled, catalog.BUNDLED_COMPONENTS)
         package = bundled / "heads/linear"
         package.mkdir()
         (bundled / "heads/linear.py").rename(package / "__init__.py")
@@ -849,51 +882,45 @@ main(['components', 'check'])
         template = self.component_dir / "templates/independent/local.jinja"
         template.write_text(
             template.read_text().replace(
-                "material_separator:", "types: [score]\nmaterial_separator:"
+                "syntax: jinja", "types: [score]\nsyntax: jinja"
             )
         )
-        report = json.loads(
-            self.components_command(
-                "check", "--mode", "standalone", "--json", expected=2
-            )
-        )
+        report = json.loads(self.components_command("check", "--json", expected=2))
         self.assertIn(
-            "move types from the template header to the top level of model.yaml",
+            "unknown template header fields: types",
             report["issues"][0]["message"],
         )
 
-    def test_handwritten_recipe_discovers_nearest_components_independently_of_cwd(self):
+    def test_recipe_and_cli_use_only_the_project_root_components(self):
         self.components_command("new", "head", "local")
         nested = self.root / "recipes" / "review"
         nested.mkdir(parents=True)
         recipe = nested / "review.yaml"
         recipe.write_text("head: local")
+        nested_head = nested / "components/heads/local.py"
+        nested_head.parent.mkdir(parents=True)
+        nested_head.write_text(
+            'COMPONENTS = {"local": object, "nested-only": object}\n'
+        )
         self.assertEqual(
             load_model(recipe, require_train=False).sources["head"],
             self.component_dir / "heads/local.py",
         )
-        nearer = nested.parent / "components"
-        main(["components", "new", "head", "local", "--dir", str(nearer)])
-        self.assertEqual(
-            load_model(recipe, require_train=False).sources["head"],
-            nearer / "heads/local.py",
-        )
-        self.addCleanup(os.chdir, Path.cwd())
         os.chdir(nested)
-        with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()):
-            main(["components", "list", "--json"])
-        self.assertIn(
-            str(nearer / "heads/local.py"),
-            {row["path"] for row in json.loads(output.getvalue())},
-        )
-        with redirect_stdout(StringIO()):
-            main(["components", "new", "head", "nested-head"])
-        self.assertTrue((nearer / "heads/nested_head.py").is_file())
-        recipe.write_text("head: local\ncomponents: ../../components")
-        self.assertEqual(
-            load_model(recipe, require_train=False).sources["head"],
-            self.component_dir / "heads/local.py",
-        )
+        paths = {
+            row["path"] for row in json.loads(self.components_command("list", "--json"))
+        }
+        self.assertNotIn(str(nested_head), paths)
+        self.components_command("new", "head", "from-nested")
+        self.assertTrue((self.component_dir / "heads/from_nested.py").is_file())
+        self.component_dir.rename(self.root / "retired-components")
+        recipe.write_text("head: nested-only")
+        with self.assertRaisesRegex(ValueError, "nested-only was not found"):
+            load_model(recipe, require_train=False)
+        recipe.write_text("head: local\ncomponents: ./components")
+        with self.assertRaisesRegex(ValueError, "remove components from model.yaml"):
+            load_model(recipe, require_train=False)
+        self.components_command("new", "readout", "custom", expected=2)
 
     def test_external_jinja_references_require_a_self_contained_template(self):
         self.components_command("new", "template", "local")
@@ -918,7 +945,7 @@ main(['components', 'check'])
         self.assertEqual(model.experiment.components["types"], ["choice"])
         self.assertEqual(model.sources["head"], self.component_dir / "heads/local.py")
 
-    def test_standalone_recipe_with_named_labels(self):
+    def test_root_recipe_with_named_labels(self):
         self.components_command("init")
         self.components_command("new", "labels", "local-codes")
         (self.component_dir / "labels/standard.json").unlink()
@@ -933,9 +960,7 @@ main(['components', 'check'])
         target = self.root / "recipe"
         target.mkdir()
         with (target / "model.yaml").open("a") as stream:
-            stream.write(
-                "components: {path: ../components, mode: standalone}\nlabels: local-codes\ntypes: [choice]\n"
-            )
+            stream.write("labels: local-codes\ntypes: [choice]\n")
         self.assertEqual(definition(target / "model.yaml")["labels"], "local-codes")
         self.assertEqual(
             load_model(target, require_train=False).sources["labels"],

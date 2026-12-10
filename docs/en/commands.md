@@ -84,29 +84,25 @@ Optional steps include `inspect` for label statistics, and `evaluate` to measure
 
 ## `components` · manage project components
 
-These offline commands manage heads, readouts, templates and answer-code tables.
+These offline commands manage heads, templates and answer-code tables.
 
 ```bash
 puzuo components --help
 ```
 
-### Default value of `--dir`
+### Project root
 
-| Subcommand | Default directory |
-| --- | --- |
-| `list`, `check` | Nearest `components/` from the working directory upwards, then bundled |
-| `new`, `status`, `update` | Nearest project `components/` upwards from the working directory, otherwise `./components` |
-| `init` | `./components` |
+The component commands use the project root’s `components/`. When that directory is absent, `list` and `check` show the bundled set, and `new` initializes a full project copy. [Project root lookup](components.md#project-root)
 
 `list` and `check` print the selected directory to stderr and send the `--json` result to stdout.
 
 ### `components list`
 
-The listing includes framework question types and backbone attention modes, followed by selectable components. Use `--kind types` or `--kind backbones` to filter framework support. In JSON these rows have `source: "core"`.
+The listing includes framework question types and backbone attention modes, followed by selectable components. Use `--kind types`, `--kind backbones` or `--kind readouts` to filter framework support. In JSON these rows have `source: "core"`.
 
 ```bash
 puzuo components list --kind backbones
-puzuo components list --kind heads --dir ./components --json
+puzuo components list --kind heads --json
 ```
 
 | Argument | Description |
@@ -114,12 +110,12 @@ puzuo components list --kind heads --dir ./components --json
 | `--kind` | `heads`/`labels`/`readouts`/`templates`/`types`/`backbones` |
 | `--json` | Output a JSON array |
 
-Table columns: `Group`, `Component`, `Interface` (interface version), `Source` (bundled, project or installed extension), `Path`. Files that fail to parse are shown as `[invalid]` with the error reason attached.
+Component rows show group, registered name, interface version and path. Files that fail to parse are shown as `[invalid]` with the error reason attached.
 
 ### `components check`
 
 ```bash
-puzuo components check --dir ./components --json
+puzuo components check --json
 ```
 
 No weights needed. Imports and validates each component's interface version, `COMPONENTS` declaration, name uniqueness, and option-validation function. Prints `Checked N components` or `Checked N/M components; K failed`. JSON output lists validation failures under `issues`.
@@ -129,7 +125,7 @@ This checks component declarations and interfaces. Use `puzuo check` on a recipe
 ### `components init`
 
 ```bash
-puzuo components init --dir ./components
+puzuo components init
 ```
 
 Copies the bundled components into a new directory and writes a `components.yaml` baseline with each component's public name and source, file digests, and the source release. The target directory must not exist. Recipes under the project discover this directory automatically.
@@ -139,7 +135,7 @@ Copies the bundled components into a new directory and writes a `components.yaml
 Pass `--diff` to see file changes.
 
 ```bash
-puzuo components status --dir ./components --json
+puzuo components status --json
 ```
 
 Three-way comparison: **current local content** vs **local baseline** vs **the bundled components**. Output:
@@ -150,7 +146,7 @@ Recorded release: 0.1.0
 Bundled release: 0.1.0
 renamed-local        heads/old.py -> heads/new.py (my-head)
 modified-locally     heads/mlp.py
-removed-in-bundle    readouts/legacy.py
+removed-in-bundle    heads/legacy.py
 ```
 
 Status meanings:
@@ -167,8 +163,8 @@ Status meanings:
 ### `components update`
 
 ```bash
-puzuo components update --dir ./components
-puzuo components update --dir ./components --prune
+puzuo components update
+puzuo components update --prune
 ```
 
 | Argument | Description |
@@ -191,7 +187,7 @@ When an upstream component moves, `update` installs the full replacement before 
 ### `components new`
 
 ```bash
-puzuo components new head my-tanh --dir ./components
+puzuo components new head my-tanh
 ```
 
 | Argument | Description |
@@ -203,13 +199,12 @@ Starting boilerplate per kind:
 | kind | Copied from | Description |
 | --- | --- | --- |
 | `head` | `starters/head.py.jinja` | Linear head |
-| `readout` | `starters/readout.py.jinja` | Mean-pooling readout |
 | `template` | `templates/independent/independent.jinja` / `templates/joint/joint.jinja` | Jinja template |
 | `labels` | `labels/standard.json` | Answer-code table |
 
 Prints the file path and how to select the component in `model.yaml`.
 
-From the project root, run `puzuo components new template my-prompt` and set `template: my-prompt` in `recipes/order-review/model.yaml`. You can create a single component directly. To pin the project root’s component directory explicitly in that recipe, use `components: ../../components`.
+From the project root, run `puzuo components new template my-prompt` and set `template: my-prompt` in `recipes/order-review/model.yaml`. You can create a single component directly.
 
 For a joint template, run `puzuo components new template my-joint --layout joint`. It creates `components/templates/joint/my-joint.jinja`. Select it with `question_layout: joint` and `template: my-joint`.
 
@@ -334,13 +329,13 @@ Human-readable output without `--json`:
 ```
 order-review  /path/to/recipes/order-review
 output             /path/to/outputs/order-review
-components  /path/to/puzuo/components
+components  /path/to/project/components
 backbone  /path/to/weights/Qwen3-0.6B  (qwen3)
 attention causal
 tasks     noul, choice, score
 ...
-readouts/question-mean        bundled (default)
-heads/linear                   bundled (default)
+readouts/question-mean        core (default)
+heads/linear                   component (default)
 ...
 Sample 1, question needs_review (287 tokens)
 <fully rendered prompt>
@@ -360,7 +355,7 @@ Key fields of the JSON report:
 | `capabilities` | `provides` / `requires` capability lists and interface versions for each of the five component kinds |
 | `component_sources` | Public name, source and explicit/default selection for each component |
 | `sources` | Actual source-file paths per component kind |
-| `extensions` | Paths or entry-point origins of external components |
+| `extensions` | Source paths and fingerprints of selected heads |
 | `samples` | `prompt`, `tokens`, `rows`, `options` for each question of each sample |
 
 Exactly one of the scoring-position fields appears, depending on the readout type:
@@ -393,7 +388,7 @@ Training prepares the cache automatically. Progress goes to stderr. On success s
 
 The first run hashes every backbone weight shard and index file. Later runs using the same checkpoint directory reuse those SHA-256 hashes and read only new or changed files to compute their hashes. Clearing the `verified-weights` cache makes the next new run hash all weights again. Each run keeps its own weight fingerprints.
 
-An interactive terminal shows a progress bar. Redirected output follows `training.logging_steps`. Each version keeps a text log in `train.log` and structured metrics in `metrics.jsonl`.
+An interactive terminal shows a progress bar. Redirected output follows `training.logging_steps`. Each version keeps a text log in `logs/train.log` and structured metrics in `logs/metrics.jsonl`.
 
 ```bash
 puzuo train ./recipes/order-review/model.yaml
@@ -458,7 +453,7 @@ puzuo runs show outputs/order-review/v3
 
 Search from the working directory by default, or pass a project or output directory. Results include each run with a `run.yaml` snapshot, its latest saved optimizer step, whether the latest checkpoint contains the files for resume, the default deployment directory `export/`, and saved evaluation reports. Resume also checks inputs and environment when it actually loads the checkpoint. Reports can be discovered in the run root and under `reports/`. For other `evaluate --output` destinations Puzuo records the path when the run directory is writable. Output printed only to stdout has no report file.
 
-`runs show` reads the latest logged optimizer step, loss and throughput from `metrics.jsonl`. It includes the logical size of each prepared view and the most recently saved evaluation, ordered by the report’s UTC `saved_at` time. Its checkpoint step may differ from the latest training step. For each split and question type it shows question count, accuracy and the temperature actually applied. For `score` it also shows expected-level MAE. Save a report with `puzuo evaluate outputs/order-review/v3 --output outputs/order-review/v3/reports/validation.json` to make it available here.
+`runs show` reads the latest logged optimizer step, loss and throughput from `logs/metrics.jsonl`. It includes the logical size of each prepared view and the most recently saved evaluation, ordered by the report’s UTC `saved_at` time. Its checkpoint step may differ from the latest training step. For each split and question type it shows question count, accuracy and the temperature actually applied. For `score` it also shows expected-level MAE. Save a report with `puzuo evaluate outputs/order-review/v3 --output outputs/order-review/v3/reports/validation.json` to make it available here.
 
 ## `cache`
 
@@ -470,7 +465,7 @@ puzuo cache prune --older-than 30 --dry-run
 puzuo cache prune --older-than 30
 ```
 
-Size shows published entries and their logical file sizes under `prepared`, `features` (frozen readout vectors) and `verified-weights` in the active Puzuo cache. The latter contains verification metadata. Prune defaults to entries whose files were last modified at least 30 days ago. Use `--older-than 0` for all ages and `--kind prepared`, `--kind features` or `--kind verified-weights` to narrow the scope. A dry run prints the selection totals. Actual pruning needs exclusive access and fails if a cache-consuming job is active. This cache is shared across projects. The reported byte count is the logical size of the selected entries. Saved runs retain their own prepared files after pruning.
+Size shows published entries and their logical file sizes under `prepared`, `features` (frozen readout vectors) and `verified-weights` in the active Puzuo cache. The latter contains verification metadata. Prune defaults to entries whose files were last modified at least 30 days ago. Use `--older-than 0` for all ages and `--kind prepared`, `--kind features` or `--kind verified-weights` to narrow the scope. A dry run prints the selection totals. Actual pruning needs exclusive access and fails if a cache-consuming job is active. This cache is shared across projects. The reported byte count is the logical size of the selected entries. Runs with data snapshots retain their prepared files after pruning.
 
 ## `evaluate` · evaluation and temperature calibration
 
@@ -576,7 +571,6 @@ puzuo infer --model ./deploy/order-review --request ./request.json --device cpu
 | `--model` | Required | The exported model directory, e.g. `v1/export/` |
 | `--request` | Required | A single JSON request file |
 | `--device` | Auto | `cuda:0` / `cpu`, etc. |
-| `--choice-strategy` | `deployment.choice_strategy` | `listwise` or `pointwise` |
 | `--attention-backend` | `sdpa` | Select an implementation supported on the serving device |
 
 Overriding the deployment choice strategy uses unit temperatures.
@@ -654,14 +648,14 @@ The CLI is just a thin wrapper; in a service, use the class directly:
 from puzuo.inference import DecisionModel
 
 model = DecisionModel("./deploy/order-review", device="cpu")
-result = model.predict(request, choice_strategy="listwise")
+result = model.predict(request)
 ```
 
 `DecisionModel` loads once and can `predict` repeatedly — no need to reload for every question.
 
 ### pointwise inference
 
-`--choice-strategy pointwise` splits each choice question into multiple "is this option correct" binary classifications, scores each one, then aggregates back to the original question via a softmax over logit differences. It is slower (number-of-options times the forward passes), but may be more stable when there are many options and training also used pointwise. The aggregation logic matches training.
+With `deployment.choice_strategy: pointwise` in the recipe, the exported model splits each choice question into binary classifications for the individual options. It aggregates scores back to the original question via a softmax over logit differences, following the training logic.
 
 ---
 

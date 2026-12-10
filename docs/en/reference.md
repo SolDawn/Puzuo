@@ -43,7 +43,6 @@ The recipe accepts the fields below. Unknown keys raise a configuration error.
 | `training` | No | See the table below | Training parameters |
 | `output` | No | `outputs/<name>` for recipes under `recipes/` | Training output directory. [Path rules](artifacts.md) |
 | `deployment.choice_strategy` | No | Derived from training | `listwise` or `pointwise` for evaluation and serving |
-| `components` | No | Nearest `components/` from the recipe directory upwards, then bundled | Which component names are resolved against |
 
 **Duplicate keys in YAML are an error** (including explicit keys present before a merge is expanded).
 
@@ -51,7 +50,6 @@ This example shows a custom recipe at `recipes/order-review/model.yaml` with its
 
 ```yaml
 name: order-review
-components: ../../components
 
 backbone:
   path: ../../weights/Qwen3-0.6B
@@ -109,30 +107,20 @@ Each JSONL record is a separate group. Each chunk contains the material and a gr
 
 During causal inference, consecutive chunks of the same request can reuse the backbone state for an identical prefix of token IDs. With eager or SDPA, Llama reuses the prefix for `default` and `llama3` rotary embeddings. The first chunk fills the cache. With SDPA, two short remaining question tails can share one forward pass with isolated attention and separate positions. Qwen adapters support prefix reuse with default rotary embeddings when a full-attention layer is present. Bidirectional inference computes the material in the context of each chunk’s questions. Training reads tokenized chunks from the prepared split on each epoch.
 
-The default template and readout are `joint` and `question-anchor`; the default head remains `linear`. A custom template receives `material_text` and `questions`. Each question provides `id`, `type`, `instructions`, `options` and `options_text`. Declare `score_anchor` in the template header and call `q.set_score_anchor()` once per question at its scoring position. The helper emits the declared marker and records its token position for that question ID. Choose a marker that encodes as one token and decodes to the same text with the selected tokenizer. The bundled templates declare their checkpoint-specific anchors in the [template header](#template--template). No material separator is needed.
+The default template and readout are `joint` and `question-anchor`. Declare `prompt.score_anchor` in the recipe and place `question.anchor` once per question. Use a marker that round-trips through the tokenizer as one token. A joint prompt needs no material separator. [Template variables](components.md#templates)
 
 ```jinja
-{# puzuo
-name: my-joint
-score_anchor: "<|fim_suffix|>"
--#}
-{{ material_text }}
-{% for q in questions %}
-{{ q.instructions }}
-{{ q.options_text }}
-{{ q.set_score_anchor() }}
+{{ input.material }}
+{% for question in questions %}
+{{ question.text }}
+{% for option in question.options %}{{ option.label }}. {{ option.text }}{% endfor %}
+{{ question.anchor }}
 {% endfor %}
 ```
 
-If a group exceeds `data.max_prompt_tokens`, it is bisected in order until each chunk fits. Each chunk retains the full material and every option. Questions in different chunks cannot see each other. An oversized single question raises an error. Joint recipes use listwise choices and support option shuffling. Shared-prefix training, pointwise expansion and paired-choice augmentation require independent layout.
-
 ## Component reference syntax
 
-Model YAML selects `template`, `readout`, `head`, and `labels` by public name. Put files for all four categories in `components`. Installed packages can also register heads and readouts. Component declarations take precedence over installed extensions with the same name.
-
-Use public names for templates and label tables. Python components accept a name or a mapping with `name` and `options`.
-
-Project component directories resolve names from project declarations, bundled components and installed Python extensions in that order. Set `components: {path: ./components, mode: standalone}` to skip the bundled components. Use the same mode with `components list/check --dir ./components --mode standalone`.
+Select `readout` by its core name. Select `template`, `head` and `labels` from the active `components/` directory. A project with a root `components/` resolves all three kinds there. `head` accepts a name or a mapping with `name` and `options`. [Component lookup](components.md#project-root)
 
 Training views use `data.choice_strategy`. Validation, evaluation, calibration and exported inference share `deployment.choice_strategy`. Pointwise training defaults to pointwise deployment. Listwise and mixed (`both`) training default to listwise deployment. Set `deployment: {choice_strategy: pointwise}` to override. Metrics and predictions count each original question once.
 
@@ -207,13 +195,7 @@ template: independent
 
 The rendered file is the complete prompt. Write role tags, visible separators, and scoring anchors in the file. Use a `{% call chat() %}` block in the file to apply the tokenizer’s chat format.
 
-Declare markers in the opening `{# puzuo ... -#}` comment. When declared, `material_separator` must appear exactly once in the rendered prompt and differ from `score_anchor`. `prefix` and `blocks` split attention after the separator. For `question-last`, put `{{ question.set_score_anchor() }}` at the very end. The declared token must appear exactly once in the rendered prompt. In a joint template, call the same method on each question at its scoring position. The bundled `independent` uses `<material_end>` as its separator.
-
-A template can declare one `score_anchor` string or a mapping keyed by checkpoint `model_type` with an optional `default`. The bundled Llama layouts and Qwen joint layout use the tokenizer's chat template. BERT, Mistral, Phi-3/4 and Gemma 3 use plain text with `[SEP]`, `</s>`, `<|endoftext|>` and `<eos>` respectively as scoring anchors. Llama uses `<|reserved_special_token_0|>`, and Qwen uses `<|fim_suffix|>`. For independent questions, Llama supports shared-prefix training with SDPA under `causal`, `prefix` and `blocks` with the `question-last` and `question-mean` readouts.
-
-[Writing templates](components.md#templates)
-
----
+Set `prompt.score_anchor` and `prompt.material_separator` in the recipe to override the bundled defaults. `score_anchor` may be a string or a mapping keyed by `model_type` with an optional `default`. `prompt.binary_text` defines the display labels for generated pointwise binary questions. [Prompt configuration and template variables](components.md#templates)
 
 ## readout · readout
 
@@ -228,7 +210,6 @@ readout: question-mean
 | `question-mean` | The mean representation of the prompt's valid tokens | Yes | Whole-question scoring |
 | `candidate-last` | The token at the end of each candidate | No | Per-candidate scoring |
 
-Built-in readouts **accept no options**. A custom readout that implements `configure(options)` can receive parameters through `readout.options`.
 
 Hard prerequisites for per-candidate readouts (`check` verifies each one):
 
@@ -353,7 +334,7 @@ FSDP groups native transformer blocks by the boundaries declared by the backbone
 
 PiSSA uses PEFT’s public initialization and adapter state APIs. Puzuo stores the initial A/B factors and scaling once per training version and verifies their SHA-256 when rebuilding the residual for resume, evaluation or export. The supported PEFT range is `>=0.20.0,<0.23`. CI exercises the lower and upper supported releases.
 
-For head-only training, `backbone.path` selects the frozen weights. Point it at an earlier run’s `export/` to use a trained backbone. The first run stores indexed FP32 readout vectors in the shared cache. Changing the head, learning rate or epochs can reuse those vectors. Changing the backbone weights, data, tokenizer, template, readout implementation, attention backend, device type or execution precision invalidates the entry. After pruning, Puzuo can rebuild it from the run’s prepared split and original backbone.
+For head-only training, `backbone.path` selects the frozen weights. Point it at an earlier run’s `export/` to use a trained backbone. The first run stores indexed FP32 readout vectors in the shared cache. Changing the head, learning rate or epochs can reuse those vectors. Changing the backbone weights, data, tokenizer, template, readout implementation, attention backend, device type or execution precision invalidates the entry. After pruning, Puzuo can rebuild it from the prepared split and original backbone. A cache-only run can rebuild an evicted split from its source JSONL.
 
 `optimize_for` applies during training. The framework selects shared prefixes when the components support them and BF16 on capable CUDA devices. With a compatible GPU and flash-attn installation, Llama, Qwen2 and dense Qwen3 can skip padding for supported causal or bidirectional attention. BERT supports this path for bidirectional attention with absolute positions. Each joint chunk keeps its own position IDs and attention boundaries. Other combinations use the usual backend. The training summary shows the backend in use.
 
@@ -448,7 +429,7 @@ If the backbone or its LoRA adapters use dropout, questions sharing a prefix als
 | `blocks` | **Bidirectional** | **Bidirectional** (within a single question) | All decoders and encoders |
 | `bidirectional` | Bidirectional | Bidirectional across all questions in the chunk | All built-in text backbones (SDPA) |
 
-`prefix` and `blocks` split attention after the text declared as `material_separator` in the file. Mistral, Phi-3/4 and Gemma 3 preserve any checkpoint sliding window in `causal` mode. With sliding windows, `causal` keeps separate sequences and the default SDPA backend. `prefix` and `blocks` use explicit masks and support shared prefixes.
+`prefix` and `blocks` split attention after the text selected as `prompt.material_separator`. Mistral, Phi-3/4 and Gemma 3 preserve any checkpoint sliding window in `causal` mode. With sliding windows, `causal` keeps separate sequences and the default SDPA backend. `prefix` and `blocks` use explicit masks and support shared prefixes.
 
 On Qwen3.5, `causal` runs the native Transformers decoder. For `prefix` and `blocks`, full-attention layers implement bidirectional visibility while Gated DeltaNet layers retain their causal convolution and recurrence. With either mode, set `training.shared_prefix_training: true` and use a packed-capable readout such as `question-last` to share the material. Each question starts from its own copy of the material's convolution and recurrent state. Both modes use SDPA.
 
@@ -466,7 +447,7 @@ The built-in `labels/standard.json`:
 | `noul` | `A`, `B` | 2 |
 | `score` | `A`–`J` | 10 |
 
-`choice` returns the selected business option ID and per-option probabilities. For `noul`, `A` maps to `false` and `B` to `true`, and the API returns the probability of `B`. `score` returns level probabilities and the expected score using indices `0, 1, 2, ...`. Option descriptions come from each question’s `criteria`.
+`choice` returns the selected business option ID and per-option probabilities. For `noul`, `A` maps to `false` and `B` to `true`, and the API returns the probability of `B`. `score` returns level probabilities and the expected score using indices `0, 1, 2, ...`. The request supplies option descriptions through `criteria`. Each `noul` question requires both `false` and `true` descriptions.
 
 ```yaml
 types: [choice]

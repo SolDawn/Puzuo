@@ -1,0 +1,290 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Puzuo deployment configuration",
+  "type": "object",
+  "required": [
+    "format_id",
+    "name",
+    "backbone",
+    "prompt",
+    "tasks",
+    "readout",
+    "head",
+    "choice_strategy",
+    "temperature"
+  ],
+  "properties": {
+    "format_id": {
+      "const": "puzuo-decision-v1",
+      "description": "Versioned identifier for the Puzuo deployment format."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exported model name reported as model in inference responses."
+    },
+    "backbone": {
+      "type": "object",
+      "required": [
+        "model_type",
+        "attention"
+      ],
+      "properties": {
+        "model_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attention": {
+          "enum": [
+            "causal",
+            "prefix",
+            "blocks",
+            "bidirectional"
+          ]
+        },
+        "quantization": {
+          "const": "int8"
+        }
+      },
+      "additionalProperties": false
+    },
+    "prompt": {
+      "type": "object",
+      "required": [
+        "file",
+        "layout",
+        "max_tokens"
+      ],
+      "properties": {
+        "file": {
+          "const": "prompt.jinja"
+        },
+        "layout": {
+          "enum": [
+            "independent",
+            "joint"
+          ]
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "score_anchor": {
+          "type": "string"
+        },
+        "material_separator": {
+          "type": "string"
+        },
+        "chat_system": {
+          "type": "string",
+          "minLength": 1
+        },
+        "binary_text": {
+          "type": "object",
+          "required": [
+            "false",
+            "true"
+          ],
+          "properties": {
+            "false": {
+              "type": "string",
+              "minLength": 1
+            },
+            "true": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "tasks": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "noul": {
+          "$ref": "#/$defs/rowSelection"
+        },
+        "choice": {
+          "$ref": "#/$defs/rowSelection"
+        },
+        "score": {
+          "$ref": "#/$defs/rowSelection"
+        }
+      },
+      "additionalProperties": false
+    },
+    "readout": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": ["question-mean", "question-last", "candidate-last", "question-anchor"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "head": {
+      "type": "object",
+      "required": [
+        "type",
+        "file",
+        "rows",
+        "output_layout"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "const": "decision_head.safetensors"
+        },
+        "implementation_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "output_layout": {
+          "enum": [
+            "label_rows",
+            "per_candidate"
+          ]
+        },
+        "options": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "choice_strategy": {
+      "enum": [
+        "listwise",
+        "pointwise"
+      ]
+    },
+    "temperature": {
+      "type": "object",
+      "required": [
+        "default"
+      ],
+      "additionalProperties": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "entry_point",
+          "package",
+          "version"
+        ],
+        "properties": {
+          "entry_point": {
+            "type": "string",
+            "minLength": 1
+          },
+          "package": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "python_components": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "source",
+          "interface_version",
+          "files"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "interface_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "pointwise_rows": {
+      "$ref": "#/$defs/rowSelection"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "rowSelection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "start",
+            "count"
+          ],
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "indices"
+          ],
+          "properties": {
+            "indices": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

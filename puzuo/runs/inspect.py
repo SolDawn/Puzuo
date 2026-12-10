@@ -12,7 +12,7 @@ from ..artifacts import HEAD_FILE, PISSA_CHECKSUM, PISSA_INITIAL
 from ..formats import RUN_FILE
 from ..recipe.configuration import DATA_SPLITS
 from .checkpoints import checkpoint_directories, complete_shards
-from .snapshot import read_definition
+from .snapshot import prepared_view_path, read_definition
 
 
 def saved_reports(directory, run_id):
@@ -139,12 +139,30 @@ def inspect_run(directory):
     for view in saved["prepared"]:
         if view not in (*DATA_SPLITS, "train-evaluation"):
             raise ValueError(f"{directory}: unknown prepared view {view!r}")
-        path = directory / "prepared" / f"{view}.jsonl"
+        path = prepared_view_path(directory, saved, view)
         try:
             info = path.stat()
             sizes[view] = info.st_size if S_ISREG(info.st_mode) else None
         except FileNotFoundError:
             sizes[view] = None
+
+    snapshotted = saved.get("snapshot_prepared", False)
+    views_ready = None not in sizes.values()
+    if not views_ready and not snapshotted:
+        views_ready = all(
+            Path(item["source"]).is_file() for item in saved["data"].values()
+        )
+
+    def log_path(name):
+        return next(
+            (
+                str(path)
+                for path in (directory / "logs" / name, directory / name)
+                if path.is_file()
+            ),
+            None,
+        )
+
     return {
         "directory": str(directory),
         "name": saved["name"],
@@ -154,17 +172,14 @@ def inspect_run(directory):
         "checkpoint": str(latest) if latest else None,
         "resumable": latest is not None
         and has_initial
-        and None not in sizes.values()
+        and views_ready
         and (not sharded or complete_shards(latest / "shards"))
         and all((latest / name).is_file() for name in required),
         "export": str(exports[0]) if exports else None,
         "exports": [str(path) for path in exports],
-        "train_log": str(directory / "train.log")
-        if (directory / "train.log").is_file()
-        else None,
-        "metrics_file": str(directory / "metrics.jsonl")
-        if (directory / "metrics.jsonl").is_file()
-        else None,
+        "train_log": log_path("train.log"),
+        "metrics_file": log_path("metrics.jsonl"),
+        "snapshot_prepared": snapshotted,
         "prepared_bytes": sizes,
         "reports": paths,
         "latest_evaluation": latest_evaluation,

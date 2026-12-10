@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0
+
+### Upgrading from 0.1.0
+
+- Deployments use `format_id: "puzuo-decision-v1"`. Generate a fresh export from a compatible run or checkpoint. Keep the original environment for older runs that depend on removed interfaces.
+- Custom templates use the documented Jinja context. Configure prompt markers in `model.yaml`. Select core readouts in the recipe and put heads, templates, and labels in the project root's `components/`.
+
+### Changes
+
+- Split deployable assets in `export/` from training and calibration provenance. Store answer rows once, export the prompt separately, and verify tokenizer files, the backbone weight index and shards, and the scoring-head weights.
+- Use one registration interface for all heads. Save the selected implementation with the training run and record its fingerprint in the export. Python source can be attached explicitly and requires an explicit trust decision at load time.
+- Validate material boundaries for prefix and blocks attention and scoring anchors for readouts that use them. Omit unused standalone candidate markers from supported exported option loops and keep them for `candidate-last`.
+- Store logs in `logs/` and keep prepared splits in the shared cache by default. Set `data.snapshot_prepared: true` to save a copy with the run.
+- Use Python 3.10-compatible metadata access when checking installed head extensions.
+
 ## 0.1.0
 
 Puzuo's first official release provides a complete workflow for assembling, training, evaluating, and exporting text decision models from labeled JSONL. One model can answer yes/no questions (`noul`), choose an option (`choice`), and predict an ordered level (`score`).

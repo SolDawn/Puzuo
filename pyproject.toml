@@ -34,17 +34,18 @@ puzuo = "puzuo.cli.main:main"
 
 [tool.setuptools]
 include-package-data = false
+packages = ["puzuo", "puzuo.artifacts", "puzuo.cli", "puzuo.components", "puzuo.core", "puzuo.data", "puzuo.recipe", "puzuo.runs", "puzuo.schemas", "puzuo.training"]
+package-dir = {"puzuo.components" = "components"}
 
 [tool.setuptools.dynamic]
 version = {attr = "puzuo.__version__"}
 
-[tool.setuptools.packages.find]
-include = ["puzuo", "puzuo.*"]
-namespaces = false
-
 [tool.setuptools.package-data]
-"puzuo" = ["py.typed", "starters/*.jinja", "components/*/*.json", "components/templates/*/*.jinja", "components/*/*.py",
-             "components/*/*/*.py", "components/*/*/*.json"]
+"puzuo" = ["py.typed", "starters/*.jinja"]
+"puzuo.components" = [
+    "heads/cosine.py", "heads/linear.py", "heads/mixture.py", "heads/mlp.py", "heads/ordinal.py",
+    "labels/standard.json", "templates/independent/independent.jinja", "templates/joint/joint.jinja",
+]
 "puzuo.schemas" = ["*.json"]
 
 [tool.ruff]

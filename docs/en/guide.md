@@ -119,7 +119,7 @@ Omitting `types` selects `choice` for candidate readouts. All three independent 
 
 - Relative paths in `model.yaml` are resolved against **the directory containing `model.yaml`**
 - Keep Jinja prompts in a single file. In Python component packages, use relative imports for helpers and locate resources relative to `__file__`.
-- Relative paths on the command line, such as `--dir` and `--output`, are resolved against **the current working directory**
+- Relative paths on the command line, such as `--output`, are resolved against **the current working directory**
 
 ### Where the output directory defaults to
 
@@ -260,12 +260,12 @@ The output looks roughly like this:
 ```
 review  /path/to/Puzuo/recipes/example/model.yaml
 output             /path/to/Puzuo/outputs/review
-components         /path/to/Puzuo/recipes/example/components
+components         /path/to/Puzuo/components
 backbone  /path/to/Puzuo/weights/Qwen3-0.6B  (qwen3)
 attention causal
 tasks     noul, choice, score
 ...
-readouts/question-mean        bundled (default)
+readouts/question-mean        core (default)
 heads/linear                   bundled (default)
 ...
 Sample 1, question needs_review (60 tokens)
@@ -314,7 +314,7 @@ This evaluates the saved validation split and writes the report used by `runs sh
 puzuo export outputs/review/v1
 ```
 
-This exports the trained head and backbone, merging adapters for LoRA runs, to `outputs/review/v1/export/`. Set `training.export_on_finish: true` to do this automatically after training. The export includes the tokenizer, decision head, inference configuration, and any project component files needed to run it.
+This exports the trained head and backbone, merging adapters for LoRA runs, to `outputs/review/v1/export/`. Set `training.export_on_finish: true` to do this automatically after training. The export includes the tokenizer, decision head, standalone template and inference configuration. A separate provenance record stays beside it. [Export layout](artifacts.md#merge-and-deployment)
 
 With a calibration split, export fits temperatures for the selected checkpoint. To reuse temperatures from step 3, pass `--evaluation outputs/review/v1/reports/validation.json` to the export command. The report must use the same checkpoint, deployment policy, and calibration data. Use `--uncalibrated` for unit temperatures or `--sample recipes/example/request.json` to try the staged export before it is published.
 
@@ -370,7 +370,7 @@ The example shows rounded values from one run. Probabilities can vary with the t
 | `data.duplicate_split` | Two splits point to the same file or have identical content | Use genuinely independent data |
 | `training.eval_steps requires data.validation` | In-training validation is enabled but no validation set is configured | Configure `data.validation` or turn off `eval_steps` |
 | `candidate scoring requires a fast tokenizer` | The tokenizer is not the fast version | Use weights that ship a `tokenizer.json` |
-| `render options_text or mark each candidate with candidate_end(option.key)` | A custom candidate template missed an anchor | Call `candidate_end` once at the end of every candidate |
+| `render option.end after each candidate's text` | A custom candidate template missed an anchor | Render `option.end` once at the end of every candidate |
 | `resume definition differs in: ...` | Weights, data, components, or training settings changed when resuming | Start a new version as suggested; do not force a resume |
 | `base weights differ from the run definition` | The weight files were modified or the path changed | Point `--base` at the new location, or re-verify with `--verify-weights` |
 

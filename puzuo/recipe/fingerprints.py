@@ -2,11 +2,10 @@
 
 import ast
 import hashlib
-from importlib.metadata import PackageNotFoundError, entry_points, version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from ..core.catalog import component_manifest
-from ..core.extensions import entry_identity
 from .assembly import encode_spec
 from .configuration import file_sha256
 
@@ -81,20 +80,10 @@ def training_runtime():
     }
 
 
-def extensions(plan, *, preparation=False, source_paths=False):
-    selected = {"readouts": {plan.template.readout}}
-    if not preparation:
-        components = plan.spec["components"]
-        selected["heads"] = {components["head"]["type"]}
-    code = {
-        key: item for key, item in plan.component_code.items() if key[0] in selected
-    }
+def extensions(plan, *, source_paths=False):
+    code = plan.component_code
     result = component_manifest(code)
     if source_paths:
         for (group, name), item in code.items():
             result[f"{group}/{name}"]["path"] = str(item.entry)
-    for group, names in selected.items():
-        for entry in entry_points(group=f"puzuo.{group}"):
-            if entry.name in names and (group, entry.name) not in code:
-                result[f"{group}/{entry.name}"] = entry_identity(entry)
     return result

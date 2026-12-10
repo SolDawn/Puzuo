@@ -219,17 +219,21 @@ class ManagementTests(unittest.TestCase):
             source = Path(folder) / "train.jsonl"
             source.write_bytes(b"prepared data")
             views = {"train": source}
+            identity = {"snapshot_prepared": True}
             with patch(
                 "puzuo.runs.snapshot.os.link",
                 side_effect=OSError(errno.EXDEV, "cross-device link"),
             ):
-                run = write_run(outputs, {}, {}, views)
+                run = write_run(outputs, identity, {}, views)
             local = run / "prepared/train.jsonl"
             self.assertFalse(source.samefile(local))
             self.assertEqual(local.read_bytes(), source.read_bytes())
             with self.assertRaises(FileNotFoundError):
                 write_run(
-                    outputs, {}, {}, {**views, "test": Path(folder) / "missing.jsonl"}
+                    outputs,
+                    identity,
+                    {},
+                    {**views, "test": Path(folder) / "missing.jsonl"},
                 )
             self.assertEqual(list(outputs.iterdir()), [run])
 

@@ -1,18 +1,18 @@
-"""Exercise the built-in Llama text backbone and an installed head together."""
+"""Exercise the built-in Llama text backbone and a project head together."""
 
 from contextlib import redirect_stdout
 from io import StringIO
+from inspect import getsource
 import json
 import os
 from pathlib import Path
 from shutil import copytree
-import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from puzuo.core.backbones import LlamaBackbone
-from test_inference import template_with_markers
+from test_inference import inspection_template
 
 
 class NormalizedLinear:
@@ -88,11 +88,10 @@ def save_tiny_llama(directory):
 
 class LlamaExtensionTests(unittest.TestCase):
     def setUp(self):
-        from puzuo.core.extensions import load_extension
-
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        (self.root / "pyproject.toml").touch()
         self.cache = self.root / "cache" / "puzuo"
         cache_env = patch.dict(
             os.environ, {"PUZUO_CACHE": "", "XDG_CACHE_HOME": str(self.cache.parent)}
@@ -109,10 +108,10 @@ class LlamaExtensionTests(unittest.TestCase):
         copytree(BUNDLED_COMPONENTS, self.component_dir)
         self.write_recipe(
             {
-                "components": "../components",
                 "output": "../outputs/llama-test",
                 "backbone": {"path": "../weights"},
                 "template": "inspection-prompt",
+                "prompt": {"chat_system": None},
                 "readout": "question-last",
                 "head": "fixture_normalized",
                 "data": {"train": "train.jsonl", "validation": "validation.jsonl"},
@@ -128,20 +127,10 @@ class LlamaExtensionTests(unittest.TestCase):
         self.write_data()
         save_tiny_llama(self.root / "weights")
 
-        dist = self.root / "puzuo_llama_test-1.0.dist-info"
-        dist.mkdir()
-        (dist / "METADATA").write_text(
-            "Name: puzuo-llama-test\nVersion: 1.0\n", encoding="utf-8"
+        (self.component_dir / "heads/normalized.py").write_text(
+            getsource(NormalizedLinear)
+            + '\nCOMPONENTS = {"fixture_normalized": NormalizedLinear}\n'
         )
-        (dist / "entry_points.txt").write_text(
-            f"[puzuo.heads]\nfixture_normalized = {__name__}:NormalizedLinear\n",
-            encoding="utf-8",
-        )
-        paths = patch.object(sys, "path", [str(self.root), *sys.path])
-        paths.start()
-        self.addCleanup(paths.stop)
-        load_extension.cache_clear()
-        self.addCleanup(load_extension.cache_clear)
 
     def write_data(self):
         questions = {
@@ -184,9 +173,9 @@ class LlamaExtensionTests(unittest.TestCase):
         ):
             (self.model / name).write_text(json.dumps(record) + "\n", encoding="utf-8")
         (self.component_dir / "templates/independent/fixture_review.jinja").write_text(
-            template_with_markers(
-                "{{ state }}\n{{ question.instructions }}{% if candidate %} 候选：{{ candidate.description }}{% endif %}\n{{ options_text }}\n<|reserved_special_token_0|>",
-                score_anchor="<|reserved_special_token_0|>",
+            inspection_template(
+                "{{ input.material }}\n{{ question.text }}{% if candidate %} 候选：{{ candidate.text }}{% endif %}\n"
+                "{% for option in options %}{{ option.label }}. {{ option.text }}\n{% endfor %}{{ question.anchor }}"
             ),
             encoding="utf-8",
         )
@@ -225,26 +214,42 @@ class LlamaExtensionTests(unittest.TestCase):
             self.run_cli("evaluate", run, "--device", "cpu", "--verify-weights")
         )["metrics"]
         self.assertEqual(set(metrics), {"noul", "choice", "score"})
-        self.run_cli("export", run, "--device", "cpu", "--verify-weights")
+        self.run_cli(
+            "export",
+            run,
+            "--device",
+            "cpu",
+            "--verify-weights",
+            "--include-component-code",
+        )
 
         exported = run / "export"
         spec = json.loads(
             (exported / "decision_config.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
-            spec["components"]["backbone"]["profile"], report["resolved"]["profile"]
+            spec["backbone"]["model_type"], report["resolved"]["profile"]["model_type"]
         )
-        self.assertEqual(set(spec["dependencies"]), {"heads/fixture_normalized"})
+        self.assertEqual(set(spec["python_components"]), {"heads/fixture_normalized"})
         self.assertFalse((exported / "puzuo_backbone.json").exists())
-        self.assertEqual(spec["components"]["head"]["type"], "fixture_normalized")
-        model = DecisionModel(exported, device="cpu")
+        self.assertEqual(spec["head"]["type"], "fixture_normalized")
+        model = DecisionModel(exported, device="cpu", trust_export_code=True)
         self.assertEqual(model.backbone.config._attn_implementation, "sdpa")
-        explicit = DecisionModel(exported, device="cpu", attention_backend="eager")
+        explicit = DecisionModel(
+            exported, device="cpu", attention_backend="eager", trust_export_code=True
+        )
         self.assertEqual(explicit.backbone.config._attn_implementation, "eager")
         request = self.model / "request.json"
         response = json.loads(
             self.run_cli(
-                "infer", "--model", exported, "--request", request, "--device", "cpu"
+                "infer",
+                "--model",
+                exported,
+                "--request",
+                request,
+                "--device",
+                "cpu",
+                "--trust-export-code",
             )
         )
         self.assertEqual(
@@ -259,6 +264,7 @@ class LlamaExtensionTests(unittest.TestCase):
         request = json.loads((self.model / "request.json").read_text())
         settings = self.recipe_settings()
         del settings["template"]
+        del settings["prompt"]
         settings["training"]["attention_backend"] = "sdpa"
         for layout, readout in (
             ("independent", "question-last"),
@@ -309,17 +315,21 @@ class LlamaExtensionTests(unittest.TestCase):
                         self.assertNotIn("current-date", prompt.text)
                         if layout == "independent":
                             self.assertTrue(prompt.text.endswith(marker))
-                unmapped = (
-                    template.spec["body"]
-                    .replace("  default:", "  qwen2:")
-                    .replace("  llama:", "  qwen3:")
-                )
+                prompt_settings = template.spec["prompt"]
+                unmapped = {
+                    **template.spec,
+                    "prompt": {
+                        **prompt_settings,
+                        "markers": {
+                            **prompt_settings["markers"],
+                            "score_anchor": {"qwen3": marker},
+                        },
+                    },
+                }
                 with self.assertRaisesRegex(
                     ValueError, "no entry for model_type 'llama'"
                 ):
-                    DecisionPrompt(
-                        template.tokenizer, {**template.spec, "body": unmapped}
-                    )
+                    DecisionPrompt(template.tokenizer, unmapped)
 
     def test_joint_cache_requires_length_independent_rope_and_supported_backend(self):
         from transformers import AutoConfig
@@ -404,11 +414,7 @@ class LlamaExtensionTests(unittest.TestCase):
 
         template = self.component_dir / "templates/independent/fixture_review.jinja"
         template.write_text(
-            template_with_markers(
-                "{% if '__candidate_' in question.key %}{{ refuse('candidate has no layout') }}{% endif %}"
-                "{{ state }}\n<|reserved_special_token_0|>",
-                score_anchor="<|reserved_special_token_0|>",
-            ),
+            inspection_template("{{ input.material }}\n{{ question.anchor }}"),
             encoding="utf-8",
         )
         report = preview(self.model)
@@ -424,7 +430,9 @@ class LlamaExtensionTests(unittest.TestCase):
         settings = self.recipe_settings()
         settings["data"].update(choice_strategy="both", calibration="calibration.jsonl")
         settings["deployment"] = {"choice_strategy": "pointwise"}
-        settings["training"].update(eval_steps=1, export_on_finish=True)
+        settings["training"].update(
+            eval_steps=1, export_on_finish=True, export_include_component_code=True
+        )
         raw = json.loads((self.model / "validation.jsonl").read_text())
         (self.model / "calibration.jsonl").write_text(
             json.dumps({**raw, "state": "Calibration document."})
@@ -442,7 +450,7 @@ class LlamaExtensionTests(unittest.TestCase):
         self.assertEqual(report["choice_strategy"], "pointwise")
         self.assertEqual(report["metrics"]["choice"]["count"], 1)
         self.assertEqual(report["metrics"]["noul"]["count"], 1)
-        self.assertIn("choice_strategy=pointwise", (run / "train.log").read_text())
+        self.assertIn("choice_strategy=pointwise", (run / "logs/train.log").read_text())
         predictions = {
             row["question_id"]: row
             for row in map(json.loads, destination.read_text().splitlines())
@@ -452,15 +460,15 @@ class LlamaExtensionTests(unittest.TestCase):
         self.assertIsNone(choice["candidate_id"])
         self.assertEqual(choice["targets"], ["approve"])
         spec = json.loads((run / "export/decision_config.json").read_text())
-        self.assertEqual(spec["deployment"]["attention_backend"], "sdpa")
-        self.assertEqual(spec["calibration"]["method"], "fitted")
+        provenance = json.loads((run / "provenance/export.json").read_text())
+        self.assertEqual(provenance["calibration"]["method"], "fitted")
         self.assertEqual(report["temperature"], spec["temperature"])
         self.assertEqual(
-            report["calibration_sha256"], spec["calibration"]["source_sha256"]
+            report["calibration_sha256"], provenance["calibration"]["source_sha256"]
         )
-        answer = DecisionModel(run / "export", device="cpu").predict(raw)["answers"][
-            "action"
-        ]
+        answer = DecisionModel(
+            run / "export", device="cpu", trust_export_code=True
+        ).predict(raw)["answers"]["action"]
         self.assertEqual(answer["choice"], choice["prediction"])
         for key, value in answer["probabilities"].items():
             self.assertAlmostEqual(value, choice["probabilities"][key], delta=0.01)
@@ -470,6 +478,7 @@ class LlamaExtensionTests(unittest.TestCase):
             self.run_cli(
                 "export",
                 run,
+                "--include-component-code",
                 "--sample",
                 invalid,
                 "--output",
@@ -483,6 +492,7 @@ class LlamaExtensionTests(unittest.TestCase):
         self.run_cli(
             "export",
             run,
+            "--include-component-code",
             "--sample",
             self.model / "request.json",
             "--evaluation",
@@ -492,14 +502,16 @@ class LlamaExtensionTests(unittest.TestCase):
             "--device",
             "cpu",
         )
-        reused = json.loads((self.root / "verified/decision_config.json").read_text())
+        reused = json.loads((self.root / "provenance/verified.json").read_text())
         self.assertEqual(reused["calibration"]["method"], "evaluation_report")
-        metadata = self.root / "puzuo_llama_test-1.0.dist-info/METADATA"
-        metadata.write_text(
-            metadata.read_text().replace("Version: 1.0", "Version: 2.0")
+        head_source = (
+            self.root / "verified/components/heads/fixture_normalized/__init__.py"
         )
-        with self.assertRaisesRegex(ValueError, "puzuo-llama-test==1.0"):
-            DecisionModel(self.root / "verified", device="cpu")
+        head_source.write_text(head_source.read_text() + "\n# changed\n")
+        with self.assertRaisesRegex(
+            ValueError, "component source differs from the saved fingerprint"
+        ):
+            DecisionModel(self.root / "verified", device="cpu", trust_export_code=True)
 
     def test_change_in_choice_strategy_prepares_different_data(self):
         from puzuo.data.prepared import read_prepared
@@ -535,11 +547,11 @@ class LlamaExtensionTests(unittest.TestCase):
             def build(self, input_size, output_size, options):
                 return nn.Linear(input_size, output_size + 1)
 
-        with patch("puzuo.core.catalog.load_extension", return_value=Head()):
+        with patch("puzuo.core.catalog.instantiate", return_value=Head()):
             state = torch.random.get_rng_state()
             self.assertTrue(preview(self.model)["ok"])
             torch.testing.assert_close(torch.random.get_rng_state(), state)
-        with patch("puzuo.core.catalog.load_extension", return_value=WrongWidth()):
+        with patch("puzuo.core.catalog.instantiate", return_value=WrongWidth()):
             report = preview(self.model)
         self.assertFalse(report["ok"])
         self.assertIn("decision head must output", report["conflicts"][0]["message"])

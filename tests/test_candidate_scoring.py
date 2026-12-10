@@ -10,7 +10,88 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from test_inference import save_tiny_qwen3
+from test_inference import save_tiny_qwen3, tiny_qwen_tokenizer
+
+
+class CandidateMarkerExportTests(unittest.TestCase):
+    def test_elision_preserves_literals_and_whitespace(self):
+        from puzuo.artifacts.templates import without_option_end
+        from puzuo.core.templates import prompt_environment
+
+        for source in (
+            "A {{ option.end }} B",
+            "A\r\n{{- option.end -}}\r\nB\r\n",
+            "A\n{{ option.end }}",
+            "A \n{{ option.end }}\n{{- 'B' }}",
+            "{{ 'A' -}}{{ option.end }}\n B",
+            "A{ {{- option.end }}{B",
+            '{# {{ option.end }} #}{% raw %}{{ option.end }}{% endraw %}{{ "{{ option.end }}" }}',
+        ):
+            with self.subTest(source=source):
+                exported = without_option_end(source)
+                context = {"option": {"end": ""}}
+                env = prompt_environment()
+                self.assertEqual(
+                    env.from_string(source).render(context),
+                    env.from_string(exported).render(context),
+                )
+                if "{% raw %}" in source:
+                    self.assertEqual(exported, source)
+                else:
+                    self.assertNotIn("option.end", exported)
+
+    def test_elision_preserves_values_defined_by_the_template(self):
+        from types import SimpleNamespace
+
+        from puzuo.artifacts.templates import export_prompt
+
+        prompt = SimpleNamespace(
+            joint=False,
+            candidate_scoring=False,
+            max_tokens=100,
+            score_anchor=None,
+            material_separator=None,
+            chat_system=None,
+        )
+        for body in (
+            '{% set option = {"end": "tail"} %}{{ option.end }}',
+            '{% set options = [{"end": "tail"}] %}'
+            "{% for option in options %}{{ option.end }}{% endfor %}",
+            "{% macro suffix(option) %}{{ option.end }}{% endmacro %}"
+            '{{ suffix({"end": "tail"}) }}',
+        ):
+            with self.subTest(body=body):
+                _, exported = export_prompt(body, prompt, "listwise")
+                self.assertEqual(exported, body)
+
+    def test_candidate_last_export_keeps_custom_markers(self):
+        from puzuo.artifacts.templates import export_prompt
+        from puzuo.core.templates import DecisionPrompt
+        from puzuo.formats import NATIVE_TEMPLATE_FORMAT
+
+        tokenizer = tiny_qwen_tokenizer(["A", "B"])
+        body = (
+            "{{ input.material }}\n{% for option in options %}"
+            "{{ option.label }}. {{ option.text }}{{ option.end }}\n{% endfor %}"
+        )
+        spec = {
+            "format_id": NATIVE_TEMPLATE_FORMAT,
+            "body": body,
+            "readout": "candidate-last",
+            "types": ["choice"],
+            "labels": {"choice": ["A", "B"]},
+        }
+        original = DecisionPrompt(tokenizer, spec)
+        _, exported = export_prompt(body, original, "listwise")
+        self.assertEqual(exported, body)
+        reloaded = DecisionPrompt(tokenizer, {**spec, "body": exported})
+        question = {"type": "choice", "criteria": {"a": "red", "b": "blue"}}
+        before, after = (
+            prompt.render("Material", "q", question) for prompt in (original, reloaded)
+        )
+        self.assertEqual(before.input_ids, after.input_ids)
+        self.assertEqual(before.candidate_positions, after.candidate_positions)
+        self.assertEqual(len(after.candidate_positions), 2)
 
 
 class CandidateScoringTests(unittest.TestCase):
@@ -18,6 +99,7 @@ class CandidateScoringTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        (self.root / "pyproject.toml").touch()
         cache_env = patch.dict(
             os.environ,
             {"PUZUO_CACHE": "", "XDG_CACHE_HOME": str(self.root / "cache")},
@@ -34,7 +116,6 @@ class CandidateScoringTests(unittest.TestCase):
         self.component_dir = self.root / "components"
         copytree(BUNDLED_COMPONENTS, self.component_dir)
         self.settings = {
-            "components": "../components",
             "name": "candidate-review",
             "output": "../outputs/candidate-review",
             "backbone": {"path": "../base"},
@@ -155,12 +236,14 @@ class CandidateScoringTests(unittest.TestCase):
         self.settings["training"]["trainable"] = "head"
         self.write_recipe()
         run = self.verify_pipeline(1)
-        summary = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])
+        summary = json.loads((run / "logs/metrics.jsonl").read_text().splitlines()[-1])
         self.assertIs(summary["feature_cache_hit"], False)
 
         def train_summary():
             path = Path(self.command("train", self.model, "--device", "cpu").strip())
-            return json.loads((path / "metrics.jsonl").read_text().splitlines()[-1])
+            return json.loads(
+                (path / "logs/metrics.jsonl").read_text().splitlines()[-1]
+            )
 
         self.assertTrue(train_summary()["feature_cache_hit"])
         template = self.component_dir / "templates/independent/independent.jinja"
@@ -170,11 +253,8 @@ class CandidateScoringTests(unittest.TestCase):
         # Keep the prompt text identical while moving each invisible candidate marker.
         template.write_text(
             template.read_text().replace(
-                "{{ options_text }}",
-                (
-                    "{% for option in options %}{{ option.label }}.{{ candidate_end(option.key) }} "
-                    '{{ option.description | describe }}{% if not loop.last %}{{ "\n" }}{% endif %}{% endfor %}'
-                ),
+                "{{ option.label }}. {{ binary_text[option.key] if candidate else option.text }}{{ option.end }}",
+                "{{ option.label }}.{{ option.end }} {{ binary_text[option.key] if candidate else option.text }}",
             )
         )
         after = json.loads(self.command("check", self.model, "--json"))["previews"][
@@ -268,9 +348,10 @@ class CandidateScoringTests(unittest.TestCase):
         self.settings["head"] = "mlp"
         self.settings["backbone"]["attention"] = "prefix"
         (self.component_dir / "templates/independent/plain.jinja").write_text(
-            "{# puzuo\nname: plain\n-#}{{ state }}"
+            "{# puzuo\nname: plain\n-#}{{ input.material }}"
         )
         self.settings["template"] = "plain"
+        self.settings["prompt"] = {"material_separator": None}
         self.write_recipe()
         result = preview(self.model)
         expected = {
@@ -278,6 +359,7 @@ class CandidateScoringTests(unittest.TestCase):
             "head.candidate_scores",
             "readout.candidate_attention",
             "readout.candidate_positions",
+            "template.material_separator",
         }
         self.assertEqual({item["code"] for item in result["conflicts"]}, expected)
         self.assertTrue(result["alternatives"])
@@ -348,7 +430,7 @@ class CandidateScoringTests(unittest.TestCase):
         )
         self.assert_suggestions_pass(result)
 
-    def test_candidate_template_capability_requires_a_call_and_checks_real_samples(
+    def test_candidate_template_capability_requires_option_end_and_checks_real_samples(
         self,
     ):
         from puzuo.check import preview
@@ -357,7 +439,7 @@ class CandidateScoringTests(unittest.TestCase):
         self.settings["template"] = "candidate"
         self.write_recipe()
         path.write_text(
-            "{# puzuo\nname: candidate\n-#}{{ state }} {# candidate_end(option.key) #}"
+            "{# puzuo\nname: candidate\n-#}{{ input.material }} {# option.end #}"
         )
         result = preview(self.model)
         self.assertEqual(result["conflicts"][0]["code"], "readout.candidate_positions")
@@ -367,7 +449,8 @@ class CandidateScoringTests(unittest.TestCase):
         )
 
         path.write_text(
-            "{# puzuo\nname: candidate\n-#}{{ state }}{% if false %}{{ candidate_end('unused') }}{% endif %}"
+            "{# puzuo\nname: candidate\n-#}{{ input.material }}"
+            "{% if false %}{{ options[0].end }}{% endif %}"
         )
         sample = self.root / "request.json"
         sample.write_text(json.dumps(self.request))

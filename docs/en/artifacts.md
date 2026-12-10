@@ -6,17 +6,20 @@ Recipes under `recipes/` default to `outputs/<name>/` next to the `recipes/` dir
 
 ```text
 outputs/order-review/v1/
-├── train.log
-├── metrics.jsonl
+├── logs/
+│   ├── train.log
+│   └── metrics.jsonl
 ├── run.yaml
 ├── components/
-├── prepared/
+├── prepared/                            # With data.snapshot_prepared: true
 ├── checkpoints/
 │   └── step-00000500/
 │       ├── adapter_config.json
 │       ├── adapter_model.safetensors
 │       ├── decision_head.safetensors
 │       └── training_state.pt
+├── provenance/
+│   └── export.json
 └── export/                              # Created by automatic merge or export
 ```
 
@@ -30,20 +33,20 @@ An interactive terminal shows completed and total optimizer steps, loss, learnin
 
 | File | Contents |
 | --- | --- |
-| `train.log` | Text log starting at training model load, including the training settings summary, validation results, checkpoint paths and automatic export result |
-| `metrics.jsonl` | One JSON object per line with a UTC timestamp and global optimizer step, for comparing runs or plotting curves |
+| `logs/train.log` | Text log starting at training model load, including the training settings summary, validation results, checkpoint paths and automatic export result |
+| `logs/metrics.jsonl` | One JSON object per line with a UTC timestamp and global optimizer step, for comparing runs or plotting curves |
 
 A `train` event records the current optimizer step’s loss, the learning rates used by group (for example `lora_A`, `lora_B` and `head` for LoRA+), cumulative question count, and forward tokens. Each version records its first and last completed steps and every `training.logging_steps` steps. Throughput and ETA use the wall time since this version started stepping. Resuming continues global steps and counters and measures elapsed time and throughput for the new version.
 
 With `training.eval_steps` enabled, each validation adds a `validation` event with the actual choice strategy and metrics grouped by question type. Separate reports from `evaluate --output` go to the requested path.
 
-Each run saves the selected component Python sources and assets in `components/`. Evaluation, snapshot resume and export verify these files. The run definition embeds the template, labels and backbone settings derived from framework code. Resume, evaluation and export verify the saved backbone settings against the installed adapter. Installed entry-point extensions are recorded and verified by package, version, entry point and module fingerprint.
+A run saves the selected head's Python source and assets in `components/`. Evaluation, resume and export use this snapshot and verify its fingerprint. The run definition embeds the template, labels and backbone settings derived from framework code. Resume, evaluation and export verify the saved backbone settings against the installed adapter.
 
 Use `puzuo runs list` from the project root to find versions and `puzuo runs show outputs/order-review/v1` to inspect their saved artifacts.
 
 ### Compatibility across versions
 
-- **Shared cache.** Fresh training automatically prepares a new entry when the tokenizer, recipe, preparation code or relevant dependency fingerprint changes. Each run keeps the prepared splits it used.
+- **Shared cache.** Fresh training automatically prepares a new entry when the tokenizer, recipe, preparation code or relevant dependency fingerprint changes. Set `data.snapshot_prepared` to keep the prepared splits with the run.
 - **Training checkpoints.** Resume checks the recorded package versions and a fingerprint of the training code. Use the original training environment if either changes. Evaluation and export check the saved formats, matching base weights, and the recorded adapter and extensions.
 - **Standalone exports.** Inference checks the saved configuration, component code and backbone requirements. Keep the exporting environment with important models. If a later release rejects an artifact format, load or export it with the matching Puzuo release and environment.
 
@@ -76,11 +79,19 @@ These commands select the latest checkpoint when given the run directory. Pass a
 
 Set `training.export_on_finish: true` to write `vN/export/` from the final checkpoint after successful training. You can also run `puzuo export` later and choose the destination with `--output`. A failed merge can be retried from the saved checkpoint.
 
-The export contains merged weights, tokenizer, scoring head and selected components. Install the recorded entry-point dependencies on the serving machine. The export preserves the recipe’s attention mode, template and scoring positions. Inference defaults to SDPA. An explicit `--attention-backend` must support the saved attention mode. Exports from composite Gemma 3 and Qwen3.5 checkpoints store the text backbone.
+A default export contains the backbone weights, tokenizer, scoring head, `prompt.jinja`, `decision_config.json`, and `integrity.json`. Copy the export alone for serving. Keep the adjacent `provenance/<export-name>.json` with the run for reproducibility. Each export has its own provenance record, including INT8 exports. The export preserves the recipe’s attention mode, template and scoring positions. Inference defaults to SDPA. An explicit `--attention-backend` must support the saved attention mode. Exports from composite Gemma 3 and Qwen3.5 checkpoints store the text backbone.
 
 Merging LoRA into a BF16 backbone rounds the updated weights to BF16. Option probabilities can shift slightly compared with checkpoint evaluation, and two closely scored options can exchange ranks.
 
-The export records the serving backend in `deployment.attention_backend`. The `calibration.method` field identifies temperatures fitted during export (`fitted`), reused from an evaluation report (`evaluation_report`), or set to one (`unit`). The same record identifies the checkpoint and calibration data fingerprint.
+`decision_config.json` describes the deployed backbone, question types, scoring head, ordered answer rows, rendering contract, and temperatures. [Deployment JSON schema](../../puzuo/schemas/decision.schema.json)
+
+Serving frameworks can use `format_id: "puzuo-decision-v1"` to recognize the Puzuo deployment format and select its parser. The `name` comes from the training recipe and is returned as `model` in inference responses. When upgrading the deployment format, export again from the training checkpoint.
+
+Every answer code is stored once in `head.rows`. Each task reads an ordered range (`start` and `count`) or explicit `indices` from that table. A bundled prompt is exported with the chosen backbone and scoring layout already resolved. The export fixes the choice policy, so changing it requires a new export.
+
+`provenance/<export-name>.json` records checkpoint identity, training and component settings, dependency fingerprints and calibration method and source. `integrity.json` verifies the tokenizer, template, configuration, head, and backbone weights. It covers the single weights file or the shard index and every referenced shard. Put experiment launch scripts, scheduler logs and comparisons under `experiments/<name>/` and keep framework-owned logs under the run's `logs/`.
+
+By default the export records `head.type` and `head.implementation_sha256`. Puzuo looks up that name in the serving project's `components/`, or in the package's defaults when the project has no component directory, and checks the fingerprint. To carry the selected head's source with the export, use `--include-component-code` or set `training.export_include_component_code: true` for automatic export. Load an export with attached source using `infer --trust-export-code`, `evaluate --trust-export-code`, or `DecisionModel(..., trust_export_code=True)` only when you trust its source. External runtimes need an equivalent inference implementation for the exported head type.
 
 ```bash
 puzuo infer --model outputs/order-review/v1/export --request ./request.json --device cpu
@@ -103,7 +114,9 @@ Use `puzuo evaluate EXPORT --data validation.jsonl --compare EXPORT_INT8` to eva
 
 ## Prepared splits and shared cache
 
-Before publishing a run, training saves every configured split under `prepared/<split>.jsonl`. If training and evaluation use different preparation settings, `prepared/train-evaluation.jsonl` stores the evaluation view of the training split. Recorded-split evaluation, calibration during export, and snapshot resume read these files. A resumed run also owns its complete set of splits. Moving the original JSONL or pruning the shared cache leaves those operations available with the matching base weights and runtime.
+Runs keep prepared views in the shared cache by default (`data.snapshot_prepared: false`). After eviction, resume, evaluation, and calibration can rebuild them from the original JSONL, matching weights, and recorded preparation environment.
+
+Set `data.snapshot_prepared: true` to save `prepared/<split>.jsonl` with the run. When preparation differs between training and evaluation, `prepared/train-evaluation.jsonl` holds the evaluation view. Snapshot runs can use these files after the original JSONL moves or the cache is pruned.
 
 Start a new experiment with `puzuo train`. It reads each source JSONL file and looks up its contents and effective preparation settings in the shared cache. The table assumes the previous entries are still cached and everything else stays the same. Even when a change calls for rebuilding a split, Puzuo can reuse a matching entry from another experiment.
 
@@ -118,6 +131,6 @@ Start a new experiment with `puzuo train`. It reads each source JSONL file and l
 
 Cache entries also identify the preparation code and relevant dependency versions, including `tokenizers`. When an upgrade changes this fingerprint, the next fresh training run looks up data under the new fingerprint.
 
-By default the prepared split cache lives at `${XDG_CACHE_HOME:-~/.cache}/puzuo/prepared/`. Setting `PUZUO_CACHE` places it under `$PUZUO_CACHE/prepared/`. On a filesystem that supports hard links, several runs and the cache can share one split’s disk space. Across filesystems or when hard links are unavailable, each run gets a copy. Treat prepared files as read-only. `runs show` reports the logical size of each saved view. `cache size` and `cache prune` operate on shared entries across projects. Pruning leaves existing runs’ splits readable. The next fresh training run rebuilds missing entries from the source JSONL. Disk space occupied by a hard-linked file is released when its last link is removed.
+By default the prepared split cache lives at `${XDG_CACHE_HOME:-~/.cache}/puzuo/prepared/`. Setting `PUZUO_CACHE` places it under `$PUZUO_CACHE/prepared/`. On a filesystem that supports hard links, several runs and the cache can share one split’s disk space. When enabled, snapshots copy the files across filesystems or when hard links are unavailable. Treat prepared files as read-only. `runs show` reports the logical size of each saved view. `cache size` and `cache prune` operate on shared entries across projects. Pruning leaves snapshotted splits readable. The next fresh training run rebuilds missing entries from the source JSONL. Disk space occupied by a hard-linked file is released when its last link is removed.
 
 Head-only training stores FP32 readouts under `features/` alongside the prepared cache. Training and scheduled validation use separate entries. On one host, compatible GPU workers split an uncached extraction by whole batches and publish one complete cache entry. When you switch heads, a cache hit supplies the features, targets and option mappings for that split. Batches skip the backbone forward pass and avoid reading and padding prompt tokens. The final `training_summary` records cache hits by split, total feature preparation time, effective backend, recomputed and shared-prefix microbatches, throughput and peak allocated GPU bytes by rank.

@@ -1,0 +1,30 @@
+{# puzuo
+name: independent
+syntax: jinja
+-#}
+{% macro question_body() -%}
+Material:
+{{ input.material }}
+{{ markers.material_separator }}
+
+Question:
+{% if candidate %}Does this candidate correctly answer the question based on the material?
+{{ question.text }}
+Candidate: {{ candidate.text }}{% else %}{{ question.text }}{% endif %}
+
+Options:
+{% for option in options %}{{ option.label }}. {{ binary_text[option.key] if candidate else option.text }}{{ option.end }}{% if not loop.last %}{{ "\n" }}{% endif %}{% endfor %}
+{%- endmacro %}
+{%- if model_type == "llama" -%}
+{{ question_body() }}
+{%- elif model_type in ("bert", "mistral", "phi3", "gemma3_text") -%}
+{% if model_type == "bert" %}[CLS]{{ "\n" }}{% endif %}{{ question_body() }}
+{%- else -%}
+<|im_start|>system
+You are a text decision assistant.<|im_end|>
+<|im_start|>user
+{{ question_body() }}
+<|im_end|>
+<|im_start|>assistant
+{% endif -%}
+{% if question_last %}{{ question.anchor }}{% endif %}

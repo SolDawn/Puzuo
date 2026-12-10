@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sys
 
-from .core.catalog import BUNDLED_COMPONENTS
 from .core.contracts import Conflict, DiagnosticError, Plan, format_conflicts
 from .core.pointwise import deployment_views
 from .data.prepare import parse_row, training_records
@@ -215,21 +214,12 @@ def check_recipe(config, sample, *, scope, device, split, line, changes):
 
 def component_sources(model, paths, plugins, base, plan):
     def location(path):
-        origin = (
-            "bundled"
-            if path.is_relative_to(BUNDLED_COMPONENTS)
-            else "checkpoint"
-            if path.is_relative_to(base)
-            else "project"
-        )
+        origin = "checkpoint" if path.is_relative_to(base) else "component"
         return {"origin": origin, "path": str(path)}
 
-    result = {
-        key: location(Path(item["path"]))
-        if "path" in item
-        else {"origin": "installed", **item}
-        for key, item in plugins.items()
-    }
+    result = {key: location(Path(item["path"])) for key, item in plugins.items()}
+    readout = model.experiment.components["readout"]["type"]
+    result[f"readouts/{readout}"] = {"origin": "core"}
     fields = {"templates": "template", "labels": "labels"}
     data = plan.resolved.get("data_components", model.experiment.data_components)
     for key in data:

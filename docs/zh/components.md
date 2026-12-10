@@ -16,7 +16,7 @@
 - [模板](#模板)
 - [读出](#读出)
 - [评分头](#评分头)
-- [三种扩展方式](#三种扩展方式)
+- [定义项目组件](#定义项目组件)
 - [项目组件目录与版本同步](#项目组件目录与版本同步)
 - [接口版本](#接口版本)
 
@@ -98,12 +98,11 @@ JSON ──template──▶ tokens ──backbone──▶ hidden ──readout
 
 ### 自定义能力与保留前缀
 
-自定义组件可以声明**自己的**能力名，用来表达自己的额外前提。例如一个需要特殊主干支持的读出：
+自定义组件可以声明**自己的**能力名，用来表达自己的额外前提。例如一个需要特殊主干支持的评分头：
 
 ```python
-class MyReadout:
+class MyHead:
     interface_version = 1
-    supports_packed = False
     requires = {"mycompany.rotary_variant"}
 ```
 
@@ -112,35 +111,28 @@ class MyReadout:
 **限制**：自定义组件的 `provides` 里不能出现以 `backbone.`、`task.`、`template.`、`readout.`、`head.` 开头的能力名——这些是内置语义，保留给框架自己声明。违反会报：
 
 ```
-readout 'my-readout' declares reserved capabilities: readout.packed
+head 'my-head' declares reserved capabilities: head.option_scores
 ```
 
-想要「支持 packed」就设 `supports_packed = True`，框架会据此生成对应能力，而不是让你自己写字符串。
 
 ---
 
 ## 组件目录的布局与解析
 
-项目组件目录可以添加评分头、读出、模板和答案代号表。已安装的 Python 包还可以注册评分头和读出。新增题型需要修改框架的题型实现和注册表，新增主干系列需要在框架中注册适配器。用 `puzuo components list` 查看已安装版本支持的题型、权重的 `model_type` 和对应的 attention 模式。
+仓库的默认和自定义评分头、模板、答案代号表都放在根目录的 `components/` 中。读出、题型和主干适配器在 `puzuo/core/` 中实现。用 `puzuo components list` 查看可以选择的名称。
 
 ### 目录结构
 
-框架实现位于 `puzuo/core/`。随包内置组件位于 `puzuo/components/`，项目自定义组件默认放在 `./components/`。两处组件目录使用相同的四个分类。
+源码仓库已包含这三个目录。新建独立项目时，可以用 `puzuo components init` 初始化整套组件。
 
 ```
 components/
-├── components.yaml          # 同步基线：组件公开名、源码路径、文件指纹
 ├── heads/                # .py    评分头
 │   ├── linear.py             # linear, candidate-linear
 │   ├── mlp.py                # mlp, candidate-mlp, candidate-set
 │   ├── cosine.py
 │   ├── mixture.py            # gated-mixture
 │   └── ordinal.py
-├── readouts/             # .py    读出
-│   ├── question_last.py
-│   ├── question_mean.py
-│   ├── question_anchor.py
-│   └── candidate_last.py
 ├── templates/            # .jinja 模板
 │   ├── independent/
 │   │   └── independent.jinja
@@ -158,7 +150,7 @@ components/
 | --- | --- | --- |
 | `labels` | `.json` | JSON 顶层的 `name` |
 | `templates` | `.jinja` | 开头 Puzuo 注释里的 `name` |
-| `heads` / `readouts` | `.py` | 按 **`COMPONENTS` 里的公开名** |
+| `heads` | `.py` | 按 **`COMPONENTS` 里的公开名** |
 
 组件短名来自声明，移动文件时保留该声明即可继续使用原配置。每个类别内的公开名须唯一。模板开头写法如下。
 
@@ -170,7 +162,7 @@ name: independent
 
 ### Python 组件的声明规则
 
-扩展作者从 `puzuo.api` 导入可选的评分头和读出类型协议。
+扩展作者从 `puzuo.api` 导入可选的评分头类型协议。
 
 每个 `.py` 文件（或含 `__init__.py` 的目录）必须在**模块顶层**有一个字面量字典：
 
@@ -189,13 +181,9 @@ COMPONENTS = {"my-head": MyHead}
 
 解析是**先做 AST 静态扫描**再导入的：框架先读源码找出所有 `COMPONENTS` 声明，定位到唯一匹配的文件，才真正 import。所以一个语法错误的文件不会影响其他组件的列出，只会让 `components list` 把它标成 `[invalid]` 并附原因。
 
-### 组件公开名的解析位置
+### 项目根目录
 
-```yaml
-components: ./components     # 显式指定目录
-```
-
-项目组件目录默认按项目声明、内置组件、已安装的 Python 扩展依次解析。需要跳过内置组件时设置 `components: {path: ./components, mode: standalone}`。`components list/check --dir ./components --mode standalone` 使用相同规则。
+自定义组件统一从项目根目录的 `components/` 读取。铺作先找最近的 Git 仓库或包含 `pyproject.toml` 的目录，再找包含 `recipes/` 的上级目录。对于平铺项目，配方所在目录就是根目录。组件命令从当前工作目录按相同规则查找。项目有 `components/` 时，三个类别一律从这里解析，缺少的名称直接报错。项目还没有 `components/` 时，安装版使用包内完整的默认目录。wheel 中的默认文件来自仓库根目录。
 
 ---
 
@@ -227,126 +215,57 @@ labels: standard
 
 ## 模板
 
-在 YAML 里用 `template: independent` 选择模板。Llama 的两种内置布局都使用分词器的对话模板。BERT、Mistral、Phi-3/Phi-4 和 Gemma 3 的内置布局使用纯文本。下面以 Qwen 格式的独立题模板为例。
+模板使用下列 Jinja 变量。文件头声明组件名称，可以附带 `syntax: jinja`。取分锚点和分隔符写在 `model.yaml` 的 `prompt` 下面。
+
+```yaml
+template: independent
+prompt:
+  score_anchor: "<|fim_suffix|>"
+  material_separator: "<material_end>"
+  binary_text:
+    "false": "Incorrect"
+    "true": "Correct"
+```
 
 ```jinja
 {# puzuo
 name: independent
-material_separator: "<material_end>"
-score_anchor: "<|fim_suffix|>"
+syntax: jinja
 -#}
-<|im_start|>system
-You are a text decision assistant.<|im_end|>
-<|im_start|>user
-Material:
-{{ material_text }}
-<material_end>
-
-Question:
-{{ question_text }}
-
-Options:
-{{ options_text }}
-<|im_end|>
-<|im_start|>assistant
-{% if question_last %}{{ question.set_score_anchor() }}{% endif %}
+{{ input.material }}
+{{ markers.material_separator }}
+{{ question.text }}
+{% for option in options %}
+{{ option.label }}. {{ option.text }}{{ option.end }}
+{% endfor %}
+{% if question_last %}{{ question.anchor }}{% endif %}
 ```
 
-- 三个占位符只填材料、题目和逐行的选项。系统文案、段落标题和角色标签都由文件里的原文决定。
-- 在正文里写自定义分隔符，并把同样的文字填进顶部注释里的 `material_separator`。分隔符必须恰好出现一次，与 `score_anchor` 不同，可以由多个 token 组成。`prefix` 和 `blocks` 在分隔符之后划分 attention。用 `causal` 时可以同时省略声明和分隔符那一行。
-- 用 `question-last` 时，`score_anchor` 必须编码成一个 token，在整段提示词里恰好出现一次，并位于最后。`puzuo check` 显示实际取分位置和 ID。
-- `options_text` 也支持逐候选读出。需要自行排版选项时，可以循环 `options` 并用 `candidate_end(option.key)` 标记每个候选。其他模型的角色格式可以直接写进自定义模板，也可以在该文件里调用 `chat()` 使用 tokenizer 的聊天格式。
+| 变量 | 内容 |
+| --- | --- |
+| `input.material` | 两种布局都使用的材料文本 |
+| `question.text`、`question.anchor` | 已格式化的题目文本和取分占位符 |
+| `options` | 按展示顺序排列，包含 `key`、`label`、`text` 和 `end`。候选读出将 `end` 放在每个选项文字之后 |
+| `questions` | 联合布局的题目列表。每题包含 `id`、`text`、`options` 和 `anchor` |
+| `candidate.text`、`binary_text` | 逐候选视图的候选文本与 false/true 展示文案 |
+| `model_type`、`question_last`、`markers.material_separator` | 主干类型、是否在最后一个 token 取分，以及材料分隔符 |
 
-联合模板在头部声明 `score_anchor`，选择当前分词器可以编码为单个 token 的标记。在 `questions` 循环中，为每道题写一次 `{{ q.set_score_anchor() }}`，框架据此记录该题的取分位置。[联合模板示例](reference.md#多题联合布局)
+联合布局为每道题放一次取分占位符。使用 `question-last` 时把它放在提示词最末尾。只有实际使用锚点的读出才要求分词器将其编码为单个 token。只有 `prefix` 和 `blocks` 要求材料分隔符恰好出现一次。其他组合可以省略对应配置，保留内置模板的默认文字，也可以显式设为 null，让未使用的占位符不输出文字。`prompt.chat_system` 控制是否在渲染后应用主干分词器的聊天模板，可填系统文本、主干类型映射或 null。开训前可用 `puzuo check` 查看实际 token 位置。
 
----
-
-逐候选（pointwise）展开时，模板额外收到 `candidate.key` 和 `candidate.description`，`question.instructions` 保留原题。可以用 `{% if candidate %}候选：{{ candidate.description | describe }}{% endif %}` 排版候选内容，并根据 `option.key` 的 `true` / `false` 值渲染中文标签。训练与部署使用同一模板。
+部署包把模板单独保存为 `prompt.jinja`，在 `decision_config.json` 里记录解析后的标记和聊天设置。
 
 ## 读出
 
-### 读出接口
+在 `model.yaml` 里用 `readout` 选择核心实现。
 
-框架按你实现了哪个方法来判断形态：
-
-| 形态 | 方法 | 输出形状 |
-| --- | --- | --- |
-| 整题读出 | `__call__(hidden, mask, lengths, packed)` | `(batch, hidden)` |
-| 逐候选读出 | `read_candidates(hidden, positions)` | `(batch, candidates, hidden)` |
-| 联合布局逐题读出 | `read_questions(hidden, positions)` | `(questions, hidden)` |
-| 输入感知读出 | `pool_from_inputs(hidden, mask, lengths, packed, inputs)` | `(batch, hidden)` |
-
-参数含义：
-
-| 参数 | 内容 |
+| 名称 | 交给评分头的特征 |
 | --- | --- |
-| `hidden` | 主干最后一层隐藏状态 `(batch, seq, hidden)` |
-| `mask` | 有效 token 布尔掩码 `(batch, seq)` |
-| `lengths` | 每题有效长度 `(batch,)` |
-| `packed` | 共享前缀训练的打包信息，非共享时为 `None` |
-| `positions` | 逐候选读出使用 token 下标 `(batch, candidates)`，联合读出使用每道题的序列下标和 token 下标 `(questions, 2)` |
-| `inputs` | 完整模型输入字典（`input_ids` 等） |
+| `question-mean` | 独立题目中有效 token 的平均向量 |
+| `question-last` | 独立题目中最后一个取分 token 的向量 |
+| `candidate-last` | 每个候选选项末尾的向量 |
+| `question-anchor` | 联合提示词中每道题的锚点向量 |
 
-必需属性：
-
-```python
-interface_version = 1
-supports_packed = False  # 必须是 bool
-```
-
-可选属性：
-
-| 属性 | 用途 |
-| --- | --- |
-| `question_pooling` | `"last"` 或 `"mean"`，让 `check` 知道该打印 `anchor` 还是 `mean_range` |
-| `configure(options)` | 实现它才能接受 `readout.options` |
-| `provides` / `requires` | 自定义能力声明 |
-
-### 最小例子
-
-```python
-class MeanReadout:
-    interface_version = 1
-    supports_packed = False
-    question_pooling = "mean"
-
-    def __call__(self, hidden, mask, lengths, packed):
-        return hidden.float().masked_fill(~mask.unsqueeze(-1), 0).sum(
-            1
-        ) / lengths.unsqueeze(-1)
-
-
-COMPONENTS = {"question-mean": MeanReadout}
-```
-
-带选项的版本：
-
-```python
-class WeightedMean:
-    interface_version = 1
-    supports_packed = False
-    question_pooling = "mean"
-
-    def __init__(self):
-        self.tail = 32
-
-    def configure(self, options):
-        tail = options.get("tail", 32)
-        if options.keys() - {"tail"} or type(tail) is not int or tail < 1:
-            raise ValueError("weighted-mean accepts a positive integer tail")
-        self.tail = tail
-
-    def __call__(self, hidden, mask, lengths, packed): ...
-
-
-COMPONENTS = {"weighted-mean": WeightedMean}
-```
-
-`configure` 拿到的是选项的**深拷贝**，且框架会先 `copy` 组件实例再配置——所以多次装配不会互相污染。
-
-### supports_packed 的含义
-
-置 `True` 表示你的读出能正确处理共享前缀训练：同一材料被多道题共用一段前缀 token，`packed` 参数会带上分组与偏移信息，你要据此把每题的特征取对。内置的 `question-last` 和 `question-mean` 均支持。逐候选读出**永远不支持** packed（框架强制 `supports_packed and not reads_candidates`）。
+`question-mean` 和 `question-last` 支持共享前缀训练。新增读出时，在 [`puzuo/core/readouts.py`](../../puzuo/core/readouts.py) 实现并登记，同时更新配方、部署配置的 schema 和对应布局的测试。
 
 ---
 
@@ -436,14 +355,14 @@ COMPONENTS = {"shared-row": SharedRowHead}
 
 ---
 
-## 三种扩展方式
+## 定义项目组件
 
 ### 一、组件目录中的单文件
 
 将 Python 文件放在对应类别目录下，在 `COMPONENTS` 中声明公开名。Jinja 模板和 JSON 也放入对应目录，并声明 `name`。
 
 ```yaml
-# 在 recipes/example/model.yaml 中会自动发现 recipes/example/components。
+# 选择 components/heads/example_tanh.py 声明的评分头。
 template: independent
 head:
   name: example-tanh
@@ -463,44 +382,7 @@ components/heads/custom/
 
 模型 YAML 中使用 `head: my-head`。
 
-### 三、entry point（已安装包）
-
-要跨项目复用、要版本管理，就做成 pip 包。两个 entry point 组：
-
-| 组名 | 组件类别 |
-| --- | --- |
-| `puzuo.heads` | 评分头 |
-| `puzuo.readouts` | 读出 |
-
-`pyproject.toml`：
-
-```toml
-[project]
-name = "my-puzuo-components"
-version = "0.1.0"
-dependencies = ["puzuo"]
-
-[project.entry-points."puzuo.heads"]
-my-head = "my_puzuo_components.heads:MyHead"
-
-[project.entry-points."puzuo.readouts"]
-my-readout = "my_puzuo_components.readouts:MyReadout"
-```
-
-装好后引用：
-
-```yaml
-head: my-head
-```
-
-规则：
-
-- entry point 指向的类会被**实例化**（`load()()`），所以要有无参构造
-- 实例的 `interface_version` 必须匹配，否则报错
-- 同名 entry point 装了多个包会报 `multiple installed Puzuo heads extensions are named ...`
-- 模板和标签表通过组件目录中的公开名选择
-
-`puzuo check` 的 `extensions` 字段会显示每个外部组件的来源：本地路径，或 entry point 名 + 包名 + 版本。产物指纹里也会记下这些信息。
+`puzuo check` 会在 `component_sources` 中显示选中的文件。
 
 ---
 
@@ -508,14 +390,14 @@ head: my-head
 
 ### 为什么使用项目组件目录
 
-内置组件随 puzuo 版本走。你改了内置组件，升级 puzuo 就会覆盖你的修改。所以推荐：
+项目里的评分头使用同一套注册和接口。可以直接改 `components/heads/linear.py`，配方继续写 `head: linear`，也可以在这个目录里注册新名字。把项目组件提交到 Git，安装包升级时就能保留这些修改。
 
 ```bash
 puzuo components new head my-head
-puzuo components check --dir ./components
+puzuo components check
 ```
 
-在 `recipes/example/model.yaml` 中设置 `components: ../../components` 和 `head: my-head`，即可引用生成的评分头。组件目录的相对路径以 `model.yaml` 所在目录为准。运行 `puzuo check recipes/example/model.yaml`，核对组件组合和来源。在自己的仓库中，可以把项目组件目录和配方一起纳入版本管理，供团队共用。
+在 `recipes/example/model.yaml` 里写 `head: my-head`，再运行 `puzuo check recipes/example/model.yaml` 核对组件。将根目录的 `components/` 和配方一起纳入版本管理，就能和团队共享。
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="../../.github/assets/zh-CN/puzuo-extension.svg#still">
@@ -524,7 +406,7 @@ puzuo components check --dir ./components
 
 ### components.yaml 基线
 
-需要整套内置组件的受管副本时，先在项目根目录运行 `puzuo components init`，再添加自定义组件。该命令建立下方同步流程使用的基线。只写本地扩展时，直接用 `components new` 即可。
+需要整套内置组件的受管副本时，先在项目根目录运行 `puzuo components init`，再添加自定义组件。该命令建立下方同步流程使用的基线。目录尚未创建时，首次运行 `components new` 也会初始化整套组件。
 
 `components.yaml` 的 `components` 以 `group/name` 为键，`source` 记录源码相对路径。`files` 记录源码和配套文件的 SHA-256。同一份源码可以提供多个公开名，也可以包含多个配套文件。
 
@@ -532,16 +414,16 @@ puzuo components check --dir ./components
 
 ```bash
 # 1. 升级 puzuo 后先看差异
-puzuo components status --dir ./components
+puzuo components status
 
 # 2. 有冲突就看清内容
-puzuo components status --diff --dir ./components
+puzuo components status --diff
 
 # 3. 合并（只动没改过的文件）
-puzuo components update --dir ./components
+puzuo components update
 
 # 4. 确认组件仍然合法
-puzuo components check --dir ./components
+puzuo components check
 
 # 5. 确认配方仍然兼容
 puzuo check ./recipes/order-review/model.yaml
@@ -556,7 +438,7 @@ puzuo check ./recipes/order-review/model.yaml
 ### 清理上游删掉的文件
 
 ```bash
-puzuo components update --dir ./components --prune
+puzuo components update --prune
 ```
 
 只删「内置组件已移除**且**本地未修改」的副本。你改过的、你新增的，一律不动。
@@ -571,7 +453,6 @@ puzuo components update --dir ./components --prune
 | --- | --- |
 | `backbones` | 1 |
 | `heads` | 1 |
-| `readouts` | 1 |
 | `tasks` | 1 |
 | `templates` | 1 |
 

@@ -5,7 +5,6 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-from shutil import copytree
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -172,7 +171,7 @@ class JointLayoutTests(unittest.TestCase):
                             hidden, expected, atol=1e-5, rtol=1e-4
                         )
 
-    def test_joint_anchor_must_be_declared_by_template(self):
+    def test_joint_anchor_is_configured_in_the_recipe(self):
         from component_matrix import Case, make_fixture_models, write_recipe
         from puzuo.check import preview
         from puzuo.core.component_check import check_components
@@ -188,43 +187,45 @@ class JointLayoutTests(unittest.TestCase):
                     {"question_layout": "joint", "template": "my-joint"},
                 ),
             )
-            components = model / "components"
+            components = root / "components"
             path = components / "templates/joint/custom.jinja"
-            path.parent.mkdir(parents=True)
-            body = (
-                "{# puzuo\nname: my-joint\nHEADER-#}{{ material_text }}"
-                "{% for q in questions %}{{ q.instructions }}{{ q.options_text }}{{ q.set_score_anchor() }}{% endfor %}"
+            from puzuo.core.catalog import BUNDLED_COMPONENTS
+            from puzuo.core.component_manifest import init_components
+
+            init_components(components, BUNDLED_COMPONENTS)
+            path.write_text(
+                "{# puzuo\nname: my-joint\nsyntax: jinja\n-#}{{ input.material }}"
+                "{% for q in questions %}{{ q.text }}{{ q.anchor }}{% endfor %}"
             )
-            for declaration in ("", "score_anchor: null\n"):
-                with self.subTest(declaration=declaration):
-                    path.write_text(body.replace("HEADER", declaration))
-                    report = check_components(components)
-                    self.assertFalse(report["ok"])
-                    self.assertIn("requires score_anchor", str(report["issues"]))
+            self.assertTrue(check_components(components)["ok"])
+            recipe = model / "model.yaml"
+            settings = json.loads(recipe.read_text())
+            for anchor, error in (
+                (None, "requires score_anchor"),
+                ("multi token", "must encode to one existing token"),
+            ):
+                with self.subTest(anchor=anchor):
+                    settings["prompt"] = {"score_anchor": anchor}
+                    recipe.write_text(json.dumps(settings))
                     checked = preview(model, scope="recipe")
                     self.assertEqual(checked["conflicts"][0]["code"], "template.anchor")
-            path.write_text(
-                body.replace("HEADER", 'score_anchor: "not a single token"\n')
-            )
-            checked = preview(model, scope="recipe")
-            self.assertEqual(checked["conflicts"][0]["code"], "template.anchor")
-            self.assertIn("not a single token", checked["conflicts"][0]["message"])
-            path.write_text(body.replace("HEADER", 'score_anchor: "<|im_end|>"\n'))
-            self.assertTrue(check_components(components)["ok"])
+                    self.assertIn(error, checked["conflicts"][0]["message"])
+            settings["prompt"] = {"score_anchor": "<|im_end|>"}
+            recipe.write_text(json.dumps(settings))
             checked = preview(model, split="validation", line=1)
             self.assertTrue(checked["ok"], checked["conflicts"])
             for entry in checked["previews"].values():
                 self.assertEqual(entry["anchor"]["text"], "<|im_end|>")
                 self.assertNotIn("<|fim_suffix|>", entry["prompt"])
 
-    def test_independent_anchor_method_renders_the_declared_final_token(self):
-        from puzuo.core.templates import DecisionPrompt
+    def test_independent_anchor_renders_the_declared_final_token(self):
+        from puzuo.core.templates import DecisionPrompt, recipe_prompt
         from puzuo.formats import NATIVE_TEMPLATE_FORMAT
-        from test_inference import template_with_markers, tiny_qwen_tokenizer
+        from test_inference import tiny_qwen_tokenizer
 
         tokenizer = tiny_qwen_tokenizer(["A", "B"])
         question = {"type": "choice", "criteria": {"a": "first", "b": "second"}}
-        call = "{{ question.set_score_anchor() }}"
+        anchor = "{{ question.anchor }}"
 
         def render(body):
             template = DecisionPrompt(
@@ -234,27 +235,28 @@ class JointLayoutTests(unittest.TestCase):
                     "types": ["choice"],
                     "labels": {"choice": ["A", "B"]},
                     "format_id": NATIVE_TEMPLATE_FORMAT,
-                    "body": template_with_markers(body, score_anchor="<|im_end|>"),
+                    "body": body,
+                    "prompt": recipe_prompt(
+                        body, "independent", {"score_anchor": "<|im_end|>"}
+                    ),
                 },
             )
             return template.render("Material", "action", question)
 
-        literal = render("{{ options_text }}\n<|im_end|>")
-        marked = render("{{ options_text }}\n" + call)
+        literal = render("{{ question.text }}\n<|im_end|>")
+        marked = render("{{ question.text }}\n" + anchor)
         self.assertEqual(marked.input_ids, literal.input_ids)
         self.assertEqual(marked.text, literal.text)
         for invalid in (
-            call + "after",
-            call * 2,
-            "{% if false %}" + call + "{% endif %}<|im_end|>",
+            anchor + "after",
+            anchor * 2,
+            "{% if false %}" + anchor + "{% endif %}<|im_end|>",
         ):
             with (
                 self.subTest(body=invalid),
                 self.assertRaisesRegex(ValueError, "exactly once at the end"),
             ):
                 render(invalid)
-        with self.assertRaisesRegex(ValueError, "takes no arguments"):
-            render("{{ question.set_score_anchor('action') }}")
 
     def test_joint_anchor_offsets_can_include_whitespace_consumed_by_tokenizer(self):
         from tokenizers import AddedToken
@@ -280,14 +282,15 @@ class JointLayoutTests(unittest.TestCase):
         self.assertEqual(text[start:end], f" \n{anchor}\n\n")
 
     def test_custom_template_order_and_chunk_boundaries(self):
-        from puzuo.core.templates import DecisionPrompt
+        from puzuo.core.templates import DecisionPrompt, recipe_prompt
         from puzuo.formats import NATIVE_TEMPLATE_FORMAT
         from test_inference import tiny_qwen_tokenizer
 
         tokenizer = tiny_qwen_tokenizer(["A", "B"])
         body = (
-            '{# puzuo\nname: custom\nscore_anchor: "<|im_end|>"\n-#}{{ material_text }}'
-            "{% for q in questions|reverse %}{{ q.instructions }}{{ q.options_text }}{{ q.set_score_anchor() }}{% endfor %}"
+            "{{ input.material }}{% for q in questions|reverse %}{{ q.text }}"
+            "{% for option in q.options %}{{ option.label }}: {{ option.text }}"
+            "{% if not loop.last %}\n{% endif %}{% endfor %}{{ q.anchor }}{% endfor %}"
         )
         spec = {
             "question_layout": "joint",
@@ -296,6 +299,9 @@ class JointLayoutTests(unittest.TestCase):
             "types": ["choice"],
             "format_id": NATIVE_TEMPLATE_FORMAT,
             "body": body,
+            "prompt": recipe_prompt(
+                body, "joint", {"score_anchor": "<|im_end|>", "chat_system": None}
+            ),
         }
         questions = {
             f"q{i}": {
@@ -323,12 +329,12 @@ class JointLayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complete material"):
             list(short.render_request(material * limit, questions))
         for invalid in (
-            "{% if false %}{{ q.set_score_anchor() }}{% endif %}",
-            "{{ q.set_score_anchor() }}" * 2,
+            "{% if false %}{{ q.anchor }}{% endif %}",
+            "{{ q.anchor }}" * 2,
         ):
             broken = DecisionPrompt(
                 tokenizer,
-                {**spec, "body": body.replace("{{ q.set_score_anchor() }}", invalid)},
+                {**spec, "body": body.replace("{{ q.anchor }}", invalid)},
             )
             with self.assertRaisesRegex(ValueError, "exactly once"):
                 list(broken.render_request(material, questions))
@@ -424,7 +430,7 @@ class JointLayoutTests(unittest.TestCase):
             cfg = json.loads(recipe.read_text())
             del cfg["template"], cfg["readout"]
             cfg.update(question_layout="joint")
-            cfg["data"]["calibration"] = "calibration.jsonl"
+            cfg["data"].update(calibration="calibration.jsonl", snapshot_prepared=True)
             cfg["training"].update(save_steps=1, epochs=2, batch_size=2)
             recipe.write_text(json.dumps(cfg))
             train_file = model / "train.jsonl"
@@ -534,19 +540,17 @@ class JointLayoutTests(unittest.TestCase):
             resumed = Path(cli("train", "--resume", run, "--max-steps", 2))
             self.assertTrue((resumed / "checkpoints/step-00000002").is_dir())
 
-            from puzuo.core.catalog import BUNDLED_COMPONENTS
-
-            copytree(BUNDLED_COMPONENTS, model / "components")
-            cfg["components"] = "components"
             cfg["training"].update(trainable="head", optimize_for="balanced")
             recipe.write_text(json.dumps(cfg))
             frozen = Path(cli("train", recipe))
             self.assertIn(
-                "Frozen readout features: extracted", (frozen / "train.log").read_text()
+                "Frozen readout features: extracted",
+                (frozen / "logs/train.log").read_text(),
             )
             reused = Path(cli("train", recipe))
             self.assertIn(
-                "Frozen readout features: reused", (reused / "train.log").read_text()
+                "Frozen readout features: reused",
+                (reused / "logs/train.log").read_text(),
             )
             cli("export", reused)
             self.assertEqual(
@@ -557,12 +561,16 @@ class JointLayoutTests(unittest.TestCase):
                 ),
                 set(validation["questions"]),
             )
-            template = model / "components/templates/joint/joint.jinja"
+            from puzuo.core.catalog import BUNDLED_COMPONENTS
+
+            from puzuo.core.component_manifest import init_components
+
+            init_components(root / "components", BUNDLED_COMPONENTS)
+            template = root / "components/templates/joint/joint.jinja"
             template.write_text(
-                template.read_text().replace(
-                    "{{ question.options_text }}\n{{ question.set_score_anchor() }}",
-                    "{{ question.set_score_anchor() }}\n{{ question.options_text }}",
-                )
+                template.read_text()
+                .replace("{{ question.anchor }}\n", "")
+                .replace("Options:\n", "{{ question.anchor }}\nOptions:\n")
             )
             self.assertNotEqual(
                 preview(recipe)["previews"]["flag"]["anchor"],
@@ -570,7 +578,7 @@ class JointLayoutTests(unittest.TestCase):
             )
             changed = Path(cli("train", recipe))
             summary = json.loads(
-                (changed / "metrics.jsonl").read_text().splitlines()[-1]
+                (changed / "logs/metrics.jsonl").read_text().splitlines()[-1]
             )
             self.assertFalse(summary["feature_cache_hit"])
             self.assertFalse(summary["validation_feature_cache_hit"])

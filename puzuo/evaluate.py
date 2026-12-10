@@ -488,6 +488,7 @@ def evaluate_exports(args, directory, prediction_file, compare):
 
 
 def evaluate_export(directory, path, digest, args, temp, predictions):
+    from .artifacts.deployment import INTEGRITY_FILE, export_provenance
     from .inference import DecisionModel
 
     started = monotonic()
@@ -496,7 +497,10 @@ def evaluate_export(directory, path, digest, args, temp, predictions):
         torch.cuda.init()
         torch.cuda.reset_peak_memory_stats(device)
     model = DecisionModel(
-        directory, device=str(device), attention_backend=args.attention_backend
+        directory,
+        device=str(device),
+        attention_backend=args.attention_backend,
+        trust_export_code=getattr(args, "trust_export_code", False),
     )
     prompt = model.prompt
     spec = prompt.spec
@@ -512,13 +516,17 @@ def evaluate_export(directory, path, digest, args, temp, predictions):
     content = encode_spec(spec)
     header = prepared_header(plan, directory, content)
     temperatures = {"default": 1.0, **model.temperatures}
-    calibration = spec.get("calibration", {})
+    integrity = directory / INTEGRITY_FILE
+    metadata = export_provenance(directory) if integrity.is_file() else {}
+    calibration = metadata.get("calibration", spec.get("calibration", {}))
     report = {
         "model": str(directory),
         "split": "external",
         "source": str(path),
         "source_sha256": digest,
-        "artifact_id": calibration.get("checkpoint"),
+        "artifact_id": file_sha256(integrity)
+        if integrity.is_file()
+        else calibration.get("checkpoint"),
         "choice_strategy": model.choice_strategy,
         "attention_backend": model.backbone.config._attn_implementation,
         "device": str(model.device),
@@ -618,7 +626,7 @@ def evaluate_run(
                 directory, definition, path, digest, options, base
             )
         else:
-            cached = run_split(directory, definition, split, evaluation=True)
+            cached = run_split(directory, definition, split, evaluation=True, base=base)
             source = definition["data"][split]
             path, digest = source["source"], source["sha256"]
         sources[split] = (str(Path(path).resolve()), digest, cached)
@@ -648,7 +656,9 @@ def evaluate_run(
     if calibration_digest and any(
         digest != calibration_digest for _, digest, _ in sources.values()
     ):
-        path = run_split(directory, definition, "calibration", evaluation=True)
+        path = run_split(
+            directory, definition, "calibration", evaluation=True, base=base
+        )
         temperatures = calibration_temperatures(
             path,
             model,

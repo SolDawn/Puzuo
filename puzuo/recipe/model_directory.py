@@ -10,8 +10,8 @@ from ..core import catalog
 from ..core.readouts import default_types, resolve_readout
 from ..core.settings import DEFAULT_READOUT, QUESTION_LAYOUTS
 from ..core.tasks import active_labels, read_task_labels
-from ..core.templates import template_settings
-from .configuration import definition, experiment_settings, local_path, model_config
+from ..core.templates import recipe_prompt
+from .configuration import definition, experiment_settings, model_config
 from ..formats import DEFINITION_FORMAT, RUN_FILE
 
 MODEL_FILE = "model.yaml"
@@ -53,25 +53,8 @@ class Selection:
 
     data_components: dict = dataclass_field(default_factory=dict)
 
-    overlay: bool = False
-
     def locate(self, group, name, field):
-        name = catalog.component_name(name)
-        inspected = []
-        for root in catalog.component_roots(self.component_dir, self.overlay):
-            files = catalog.component_files(root, group)
-            inspected.extend(files)
-            path = catalog.component_source(root, group, name, files=files)
-            if path is not None:
-                return path
-        if (
-            group in catalog.PYTHON_GROUPS
-            and catalog.load_extension(group, name) is not None
-        ):
-            return None
-        raise catalog.missing_component(
-            self.component_dir, group, name, field, inspected
-        )
+        return catalog.component_file(self.component_dir, group, name, field)
 
     def file(self, value, group, field):
         path = self.locate(group, value, field)
@@ -91,8 +74,6 @@ class Selection:
         if reserved & overrides.keys():
             raise ValueError(f"{field}: invalid component options")
         path = self.locate(group, name, field)
-        if path is None:
-            return {"type": name, **overrides}
         item = catalog.python_code(group, path, name=name)
         key = (group, name)
         self.code[key] = item
@@ -100,15 +81,18 @@ class Selection:
         self.digests[field] = item.manifest()["files"]["__init__.py"]
         return {"type": item.name, **overrides}
 
-    def template(self, name, layout):
+    def template(self, name, layout, settings):
         path, content = self.file(name, "templates", "template")
         if path.parent.name != layout:
             raise ValueError(
                 f"template {name!r} is for question_layout {path.parent.name!r}, but the recipe selects {layout!r}"
             )
         body = content.decode("utf-8")
-        template_settings(body)
-        return {"name": name, "body": body}
+        return {
+            "name": name,
+            "body": body,
+            "prompt": recipe_prompt(body, layout, settings),
+        }
 
     def labels(self, labels_name, types):
         path, content = self.file(labels_name, "labels", "labels")
@@ -147,6 +131,11 @@ def load_model(config, *, require_train=True, changes=None):
         raise ValueError(
             f"{manifest} is a run snapshot. Use the original model recipe or resume with puzuo train --resume {quote(str(root))}."
         )
+    if "components" in raw:
+        raise ValueError(
+            f"{manifest}: remove components from model.yaml; "
+            "put project components in the project root's components/ directory"
+        )
     unknown = raw.keys() - {
         "name",
         "backbone",
@@ -158,9 +147,9 @@ def load_model(config, *, require_train=True, changes=None):
         "data",
         "training",
         "output",
-        "components",
         "deployment",
         "question_layout",
+        "prompt",
     }
     if unknown:
         raise ValueError(
@@ -175,50 +164,25 @@ def load_model(config, *, require_train=True, changes=None):
     ):
         raise ValueError("name must be a single directory name")
 
-    components_setting = (
-        raw["components"]
-        if "components" in raw
-        else str(catalog.default_component_dir(root))
-    )
-    mode = None
-    if isinstance(components_setting, dict):
-        if components_setting.keys() != {"path", "mode"} or components_setting[
-            "mode"
-        ] not in ("overlay", "standalone"):
-            raise ValueError(
-                "components requires path and mode (overlay or standalone)"
-            )
-        mode, components_setting = (
-            components_setting["mode"],
-            components_setting["path"],
-        )
-    component_dir = local_path(components_setting, root, "components")
-    if component_dir is None or not component_dir.is_dir():
-        raise ValueError(f"components must name a directory: {component_dir}")
+    component_dir = catalog.active_component_dir(root)
     selection = Selection(
         component_dir,
         {"model": manifest},
         {},
         {"model": hashlib.sha256(manifest_content).hexdigest()},
-        overlay=catalog.overlay_enabled(component_dir, mode),
     )
     backbone = raw.get("backbone", {})
     layout = raw.get("question_layout", "independent")
     if layout not in QUESTION_LAYOUTS:
         raise ValueError("question_layout must be independent or joint")
-    readout = selection.python(
-        raw.get("readout", "question-anchor" if layout == "joint" else DEFAULT_READOUT),
-        "readouts",
-        "readout",
+    readout = raw.get(
+        "readout", "question-anchor" if layout == "joint" else DEFAULT_READOUT
     )
-    if "types" in raw:
-        types = raw["types"]
-    else:
-        with catalog.using_components(selection.code):
-            options = {key: value for key, value in readout.items() if key != "type"}
-            reader = resolve_readout(readout["type"], options=options)
-        types = default_types(reader)
-    template = selection.template(raw.get("template", layout), layout)
+    reader = resolve_readout(readout)
+    types = raw.get("types", default_types(reader))
+    template = selection.template(
+        raw.get("template", layout), layout, raw.get("prompt", {})
+    )
     labels = selection.labels(raw.get("labels", "standard"), types)
     head = selection.python(raw.get("head", "linear"), "heads", "head")
     components = model_config(
@@ -228,7 +192,7 @@ def load_model(config, *, require_train=True, changes=None):
             "types": types,
             "labels": labels,
             "template": template,
-            "readout": readout,
+            "readout": {"type": readout},
             "head": head,
         },
         root,

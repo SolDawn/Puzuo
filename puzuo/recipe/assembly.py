@@ -227,6 +227,8 @@ def resolve_assembly(
         )
     )
     specific = (*backbone_conflicts, *check_scoring_layout(renderer, head), *validation)
+    if renderer.material_boundary_conflict:
+        specific += (renderer.material_boundary_conflict,)
     conflicts = (*specific, *check_requirements(components, specific))
     assembly = None
     if not conflicts:
@@ -260,6 +262,8 @@ def resolve_recipe(experiment, base, *, training_checks=True):
         "labels": parts["labels"],
         "body": template_config["body"],
     }
+    if "prompt" in template_config:
+        spec["prompt"] = template_config["prompt"]
     if parts.get("question_layout") == "joint":
         spec["question_layout"] = "joint"
     choices = parts["labels"].get("choice", [])
@@ -294,11 +298,6 @@ def resolve_recipe(experiment, base, *, training_checks=True):
         max_tokens = min(max_tokens, config.max_position_embeddings)
     spec.update(attention=attention, max_prompt_tokens=max_tokens)
     spec.update(format_id=NATIVE_TEMPLATE_FORMAT, readout=parts["readout"]["type"])
-    readout_options = {
-        key: value for key, value in parts["readout"].items() if key != "type"
-    }
-    if readout_options:
-        spec["readout_options"] = readout_options
     spec["deployment"] = dict(experiment.deployment)
     spec["component_code"] = component_manifest(experiment.component_code)
     spec["data_components"] = dict(sorted(experiment.data_components.items()))

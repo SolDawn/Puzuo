@@ -15,8 +15,8 @@ pip install -e '.[dev]'
 | Recipe loading, compatibility checks and assembly | `puzuo/recipe/` |
 | CLI dispatch and scaffolding | `puzuo/cli/`, `puzuo/starters/` |
 | Recipe and training record schemas | `puzuo/schemas/` |
-| Backbone adapters and component interfaces | `puzuo/core/` |
-| Project-extensible heads, readouts, templates and label tables | `puzuo/components/` |
+| Backbone adapters, core readouts and component interfaces | `puzuo/core/` |
+| Project heads, templates and label tables | Root `components/` |
 | Model export and inference | `puzuo/export.py`, `puzuo/artifacts/`, `puzuo/inference.py` |
 | Mixed-task example and sample data | `recipes/example/model.yaml` and `data/example/` |
 | JSONL validation, tokenization and split reuse | `puzuo/data/` |
@@ -28,13 +28,16 @@ Use `recipes/<name>/model.yaml` for local recipes and `data/<name>/` for their J
 
 ## Add components
 
-Put implementations in the appropriate component category. Every Python entry file uses a `COMPONENTS` dictionary with one or more public names and their zero-argument factories, for example `COMPONENTS = {"my-head": MyHead}`. Components declare `interface_version = 1`. Use the public name in `model.yaml`. A package exports `COMPONENTS` from `__init__.py` and uses relative imports within the package. Public names must be unique within a category.
+Put project implementations in the root `components/` directory. Every Python entry file uses a `COMPONENTS` dictionary with one or more public names and their zero-argument factories, for example `COMPONENTS = {"my-head": MyHead}`. Components declare `interface_version = 1`. Use the public name in `model.yaml`. A package exports `COMPONENTS` from `__init__.py` and uses relative imports within the package. Public names must be unique within a category.
 
 - A head implements `HeadFactory` from `puzuo.api`. Candidate heads also implement `score_candidates(module, features)`.
-- A readout implements a question, input-aware, or candidate interface from `puzuo.api`. A configurable readout implements `configure(options)`.
 - Templates declare their public name in the opening Puzuo comment. Label JSON files declare a top-level `name` and a `labels` mapping from task names to arrays of answer codes.
 
-Installed heads and readouts are selected by their registered public names in the recipe.
+When updating a shipped component, refresh its SHA-256 in `components/.puzuo-bundled.json`. If the shipped file list changes, update the package-data list in `pyproject.toml` as well. The wheel takes those files from the root directory.
+
+## Add a readout
+
+Implement and register the readout in `puzuo/core/readouts.py`. Add its name to the recipe and deployment schemas and test the layouts and attention modes that use it.
 
 ## Add a question type
 
@@ -59,7 +62,7 @@ python -m coverage report
 git diff --check
 ```
 
-The source suite runs the bundled example with tiny offline weights and checks inference for all three task types. The component matrix discovers files in `puzuo/components/` and runs the compatible and incompatible assembly cases. CI requires 80% combined coverage. For new modules, add them to the mypy file list if their package is outside the checked paths. For component changes, run `puzuo check` with a representative sample and inspect the selected options, rendered text, token count, and output shape.
+The source suite runs the bundled example with tiny offline weights and checks inference for all three task types. The component matrix discovers files in the root `components/` and runs the compatible and incompatible assembly cases. CI requires 80% combined coverage. For new modules, add them to the mypy file list if their package is outside the checked paths. For component changes, run `puzuo check` with a representative sample and inspect the selected options, rendered text, token count, and output shape.
 
 For a release, check `__version__` in `puzuo/__init__.py` and record user-facing changes in [CHANGELOG.md](CHANGELOG.md). The CI workflow tests the installed wheel and checks which recipe and data files enter the source distribution. If publishing model weights, record the base checkpoint and weight hashes, dataset splits, evaluation results, and deployment format. [CI workflow](.github/workflows/ci.yml)
 

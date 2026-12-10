@@ -1,0 +1,14 @@
+{# puzuo
+name: joint
+syntax: jinja
+-#}
+State:
+{{ input.material }}
+{%- for question in questions %}
+
+Question {{ loop.index0 }}:
+{{ question.text or "Choose the best matching option." }}
+Options:
+{% for option in question.options %}{{ option.label }}: {{ option.text }}{% if not loop.last %}{{ "\n" }}{% endif %}{% endfor %}
+{{ question.anchor }}
+{%- endfor -%}

@@ -1,7 +1,6 @@
 """Verify model-directory training, snapshots, and exported inference offline."""
 
 from contextlib import redirect_stderr, redirect_stdout
-from importlib.resources import files
 from io import StringIO
 import json
 import os
@@ -15,11 +14,9 @@ from puzuo.cli import main
 
 
 def standard_choice_labels():
-    defaults = (
-        files("puzuo")
-        .joinpath("components", "labels", "standard.json")
-        .read_text(encoding="utf-8")
-    )
+    from puzuo.core.catalog import BUNDLED_COMPONENTS
+
+    defaults = (BUNDLED_COMPONENTS / "labels/standard.json").read_text(encoding="utf-8")
     return json.loads(defaults)["labels"]["choice"]
 
 
@@ -85,12 +82,8 @@ def load_checked_int8_export(directory, checkpoint_head):
     return model
 
 
-def template_with_markers(body, *, name="inspection-prompt", **markers):
-    fields = "\n".join(
-        f"{key}: {json.dumps(value, ensure_ascii=False)}"
-        for key, value in markers.items()
-    )
-    return f"{{# puzuo\nname: {name}\n" + fields + "\n-#}\n" + body
+def inspection_template(body):
+    return "{# puzuo\nname: inspection-prompt\nsyntax: jinja\n-#}\n" + body
 
 
 class LocalInferenceTests(unittest.TestCase):
@@ -151,6 +144,7 @@ class LocalInferenceTests(unittest.TestCase):
         resource = TemporaryDirectory()
         self.addCleanup(resource.cleanup)
         self.root = Path(resource.name)
+        (self.root / "pyproject.toml").touch()
         cache_env = patch.dict(
             os.environ,
             {"PUZUO_CACHE": "", "XDG_CACHE_HOME": str(self.root / "cache")},
@@ -165,10 +159,9 @@ class LocalInferenceTests(unittest.TestCase):
         self.output = self.root / "outputs/inspection-review"
         from puzuo.core.catalog import BUNDLED_COMPONENTS
 
-        self.prompt_components = self.root / "prompt-components"
+        self.prompt_components = self.root / "components"
         copytree(BUNDLED_COMPONENTS, self.prompt_components)
         self.config = {
-            "components": "../prompt-components",
             "name": "inspection-review",
             "backbone": {"path": "../base"},
             "template": "inspection-prompt",
@@ -184,12 +177,13 @@ class LocalInferenceTests(unittest.TestCase):
         self.prompt = self.prompt_components / "templates/independent/prompt.jinja"
         self.anchor = "<|fim_suffix|>"
         self.prompt.write_text(
-            template_with_markers(
-                "<|im_start|>user\nMaterial: {{ material_text }}\nQuestion: {{ question_text }}\n"
-                "Options:\n{{ options_text }}\n<|im_end|>\n<|im_start|>assistant\n"
-                + self.anchor,
-                material_separator="Question:",
-                score_anchor=self.anchor,
+            inspection_template(
+                "<|im_start|>user\nMaterial: {{ input.material }}\n"
+                "{{ markers.material_separator }} {{ question.text }}\nOptions:\n"
+                "{% for option in options %}{{ option.label }}. {{ option.text }}"
+                "{% if not loop.last %}\n{% endif %}{% endfor %}\n"
+                "<|im_end|>\n<|im_start|>assistant\n"
+                "{% if question_last %}{{ question.anchor }}{% endif %}"
             )
         )
         self.record = {
@@ -209,9 +203,15 @@ class LocalInferenceTests(unittest.TestCase):
         self.write_model()
 
     def write_model(self):
-        (self.model / "model.yaml").write_text(
-            json.dumps(self.config), encoding="utf-8"
-        )
+        config = dict(self.config)
+        if config.get("template") == "inspection-prompt":
+            config["prompt"] = {
+                "material_separator": "Question:",
+                "score_anchor": self.anchor,
+                "chat_system": None,
+                **config.get("prompt", {}),
+            }
+        (self.model / "model.yaml").write_text(json.dumps(config), encoding="utf-8")
 
     def command(self, *args):
         with redirect_stdout(StringIO()) as output:
@@ -258,7 +258,10 @@ class LocalInferenceTests(unittest.TestCase):
                 model = load_checked_int8_export(quantized, expected)
                 self.assertTrue(model.backbone.embed_tokens.weight.is_floating_point())
                 spec = json.loads((quantized / "decision_config.json").read_text())
-                self.assertEqual(spec["calibration"]["method"], "fitted")
+                provenance = json.loads(
+                    (run / "provenance/export-int8.json").read_text()
+                )
+                self.assertEqual(provenance["calibration"]["method"], "fitted")
                 self.assertIn("noul", spec["temperature"])
                 answer = model.predict(self.record)["answers"]["q"]["noul"]
                 self.assertTrue(0 <= answer <= 1)
@@ -268,7 +271,7 @@ class LocalInferenceTests(unittest.TestCase):
         self.config["training"]["task_weights"] = {"noul": 2}
         self.write_model()
         run = self.train()
-        summary = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])
+        summary = json.loads((run / "logs/metrics.jsonl").read_text().splitlines()[-1])
         self.assertEqual(summary["task_weights"], {"noul": 2})
         self.assertEqual(summary["by_task"]["noul"]["count"], 1)
         self.assertGreater(summary["total_seconds"], summary["training_seconds"])
@@ -409,7 +412,9 @@ class LocalInferenceTests(unittest.TestCase):
         run = self.train()
 
         def summary(path):
-            return json.loads((path / "metrics.jsonl").read_text().splitlines()[-1])
+            return json.loads(
+                (path / "logs/metrics.jsonl").read_text().splitlines()[-1]
+            )
 
         self.assertFalse(summary(run)["feature_cache_hit"])
         cp = next((run / "checkpoints").iterdir())
@@ -551,7 +556,7 @@ class LocalInferenceTests(unittest.TestCase):
                         )
                     )
                 rates = json.loads(
-                    (resumed / "metrics.jsonl").read_text().splitlines()[0]
+                    (resumed / "logs/metrics.jsonl").read_text().splitlines()[0]
                 )["learning_rates"]
                 if "lora_plus_lr_ratio" in options:
                     self.assertEqual(
@@ -680,7 +685,7 @@ class LocalInferenceTests(unittest.TestCase):
             "puzuo.training.features.extract_features", wraps=extract_features
         ) as extract:
             run = self.train(device=device)
-        summary = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])
+        summary = json.loads((run / "logs/metrics.jsonl").read_text().splitlines()[-1])
         self.assertIs(summary["feature_cache_hit"], expected)
         self.assertEqual(extract.call_count, 0 if expected else 1)
 
@@ -728,8 +733,8 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertIn("Saved checkpoint", progress.getvalue())
         self.assertIn("ETA 00:00:00", progress.getvalue())
         self.assertNotIn("\r", progress.getvalue())
-        self.assertNotIn(b"\r", (run / "train.log").read_bytes())
-        row = json.loads((run / "metrics.jsonl").read_text().splitlines()[0])
+        self.assertNotIn(b"\r", (run / "logs/train.log").read_bytes())
+        row = json.loads((run / "logs/metrics.jsonl").read_text().splitlines()[0])
         self.assertEqual(set(row["learning_rates"]), {"lora"})
         from puzuo.inference import DecisionModel
         from puzuo.recipe.model_directory import load_model
@@ -921,28 +926,27 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertIn("no recorded calibration split", error.getvalue())
         self.assertIn("--data FILE", error.getvalue())
 
-    def test_sparse_components_resolves_overrides_and_standalone_reports_missing_names(
-        self,
-    ):
+    def test_project_directory_uses_no_per_component_fallback(self):
+        from puzuo.core.catalog import BUNDLED_COMPONENTS
         from puzuo.recipe.model_directory import load_model
 
-        sparse = self.root / "sparse"
-        self.command("components", "new", "head", "local-head", "--dir", sparse)
-        self.config.update(
-            components="../sparse", template="independent", head="local-head"
-        )
+        self.prompt_components.rename(self.root / "retired-components")
+        self.config.update(template="independent", head="linear")
+        self.write_model()
+        self.assertEqual(load_model(self.model).component_dir, BUNDLED_COMPONENTS)
+        self.command("components", "new", "head", "local-head")
+        self.config.update(head="local-head")
         self.write_model()
         model = load_model(self.model)
-        self.assertTrue(model.sources["head"].is_relative_to(sparse))
-        self.assertFalse(model.sources["readout"].is_relative_to(sparse))
-        self.assertTrue(
-            json.loads(self.command("components", "check", "--dir", sparse, "--json"))[
-                "ok"
-            ]
+        self.assertEqual(
+            model.sources["head"], self.prompt_components / "heads/local_head.py"
         )
-        self.config["components"] = {"path": "../sparse", "mode": "standalone"}
-        self.write_model()
-        with self.assertRaisesRegex(ValueError, "readouts/question-last"):
+        self.assertEqual(
+            model.sources["template"],
+            self.prompt_components / "templates/independent/independent.jinja",
+        )
+        model.sources["template"].unlink()
+        with self.assertRaisesRegex(ValueError, "templates/independent was not found"):
             load_model(self.model)
 
     def test_output_collision_precedes_loading_and_keeps_both_destinations(self):
@@ -997,7 +1001,9 @@ class LocalInferenceTests(unittest.TestCase):
         save_tiny_qwen3(self.base)
         self.config.update(template="independent", readout="question-mean")
         self.config["data"].update(
-            calibration="calibration.jsonl", choice_strategy="both"
+            calibration="calibration.jsonl",
+            choice_strategy="both",
+            snapshot_prepared=True,
         )
         self.write_model()
         for split in ("train", "validation", "test", "calibration"):
@@ -1062,7 +1068,8 @@ class LocalInferenceTests(unittest.TestCase):
             )
         self.command("export", run, "--device", "cpu")
         deployed = json.loads((run / "export/decision_config.json").read_text())
-        self.assertEqual(deployed["calibration"]["method"], "fitted")
+        provenance = json.loads((run / "provenance/export.json").read_text())
+        self.assertEqual(provenance["calibration"]["method"], "fitted")
         self.assertEqual(
             deployed["temperature"], report["splits"]["validation"]["temperature"]
         )
@@ -1075,10 +1082,12 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertTrue((child / "checkpoints/step-00000002").is_dir())
         child_summary = json.loads(self.command("runs", "show", child, "--json"))
         self.assertEqual(child_summary["prepared_bytes"], views)
-        step = json.loads((child / "metrics.jsonl").read_text().splitlines()[0])
+        step = json.loads((child / "logs/metrics.jsonl").read_text().splitlines()[0])
         self.assertEqual((step["step"], step["total_steps"]), (2, 2))
         parent_step = json.loads(
-            (self.root / "archived-parent/metrics.jsonl").read_text().splitlines()[0]
+            (self.root / "archived-parent/logs/metrics.jsonl")
+            .read_text()
+            .splitlines()[0]
         )
         self.assertGreater(step["questions_seen"], parent_step["questions_seen"])
         self.assertAlmostEqual(
@@ -1092,6 +1101,252 @@ class LocalInferenceTests(unittest.TestCase):
             ],
             0,
         )
+
+    def test_cache_only_prepared_views_rebuild_when_needed(self):
+        from puzuo.runs.snapshot import read_definition, run_split
+
+        save_tiny_qwen3(self.base)
+        run = self.train()
+        saved = read_definition(run)
+        self.assertFalse(saved["snapshot_prepared"])
+        self.assertFalse((run / "prepared").exists())
+        cached = run_split(run, saved, "validation")
+        before = cached.read_bytes()
+        cached.unlink()
+        cached.with_name("preparation.json").unlink()
+        cached.parent.rmdir()
+        self.command("evaluate", run, "--device", "cpu")
+        self.assertEqual(cached.read_bytes(), before)
+        child = Path(
+            self.command(
+                "train", "--resume", run, "--max-steps", 2, "--device", "cpu"
+            ).strip()
+        )
+        self.assertFalse((child / "prepared").exists())
+        self.assertTrue((child / "checkpoints/step-00000002").is_dir())
+
+    def test_export_contract_and_file_fingerprints(self):
+        from puzuo.artifacts.deployment import load_deployment, write_json
+        from puzuo.inference import DecisionModel
+
+        save_tiny_qwen3(self.base)
+        self.config["template"] = "independent"
+        self.config["types"] = ["noul"]
+        self.config["prompt"] = {
+            "score_anchor": self.anchor,
+            "binary_text": {"false": "Reject", "true": "Accept"},
+        }
+        self.write_model()
+        run = self.train()
+        self.command("export", run, "--device", "cpu")
+        portable = (run / "export").rename(self.root / "portable")
+        config_file = portable / "decision_config.json"
+        config_bytes = config_file.read_bytes()
+        spec = json.loads(config_bytes)
+        self.assertEqual(spec["format_id"], "puzuo-decision-v1")
+        self.assertNotIn("schema_version", spec)
+        self.assertEqual(spec["prompt"]["score_anchor"], self.anchor)
+        self.assertNotIn("binary_text", spec["prompt"])
+        self.assertNotIn("material_separator", spec["prompt"])
+        self.assertNotIn("model_type", (portable / "prompt.jinja").read_text())
+        self.assertEqual(spec["tasks"], {"noul": {"start": 0, "count": 2}})
+        self.assertEqual(spec["head"]["rows"], ["A", "B"])
+        self.assertRegex(spec["head"]["implementation_sha256"], r"^[0-9a-f]{64}$")
+        self.assertFalse({"body", "question_schema", "calibration"} & set(spec))
+        self.assertNotIn("initialization", spec["head"])
+        self.assertNotIn("lora_target_modules", spec["backbone"])
+        self.assertFalse((portable / "components").exists())
+        model = DecisionModel(portable, device="cpu")
+        result = model.predict(self.record)
+        self.assertIn("q", result["answers"])
+        self.assertEqual(result["model"], spec["name"])
+
+        source = self.prompt_components / "heads/linear.py"
+        original = source.read_bytes()
+        self.assertEqual(
+            (run / "components/heads/linear/__init__.py").read_bytes(), original
+        )
+        source.write_bytes(original + b"\n# Changed head\n")
+        with self.assertRaisesRegex(
+            ValueError, "implementation differs from the exported fingerprint"
+        ):
+            DecisionModel(portable, device="cpu")
+        (portable / "pyproject.toml").touch()
+        (portable / "components").mkdir()
+        with (
+            patch.object(Path, "cwd", return_value=portable),
+            self.assertRaisesRegex(ValueError, "project directory outside the export"),
+        ):
+            load_deployment(portable, trust_export_code=False)
+        (portable / "components").rmdir()
+        (portable / "pyproject.toml").unlink()
+        with (
+            TemporaryDirectory() as deployment_host,
+            patch.object(Path, "cwd", return_value=Path(deployment_host)),
+        ):
+            self.assertEqual(
+                DecisionModel(portable, device="cpu").predict(self.record), result
+            )
+
+        question = dict(self.record["questions"]["q"])
+        del question["criteria"]
+        with self.assertRaisesRegex(
+            ValueError, "noul criteria must provide both false and true"
+        ):
+            model.predict({**self.record, "questions": {"q": question}})
+
+        write_json(config_file, {**spec, "format_id": "other-framework"})
+        with self.assertRaisesRegex(ValueError, "unsupported deployment format_id"):
+            load_deployment(portable, trust_export_code=False)
+
+        unmarked = dict(spec)
+        del unmarked["format_id"]
+        for previous in (
+            {**unmarked, "schema_version": 2},
+            {**spec, "format_id": "puzuo-decision", "schema_version": 2},
+        ):
+            with self.subTest(format_id=previous.get("format_id")):
+                write_json(config_file, previous)
+                with self.assertRaisesRegex(
+                    ValueError, "unsupported deployment format_id"
+                ):
+                    load_deployment(portable, trust_export_code=False)
+
+        config_file.write_bytes(config_bytes)
+
+        weights = portable / "model.safetensors"
+        weights.rename(weights.with_suffix(".backup"))
+        with self.assertRaisesRegex(ValueError, "model.safetensors: expected a file"):
+            DecisionModel(portable, device="cpu")
+        weights.with_suffix(".backup").rename(weights)
+        size = weights.stat().st_size
+        with weights.open("ab") as stream:
+            stream.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "model.safetensors: SHA-256 differs"):
+            DecisionModel(portable, device="cpu")
+        with weights.open("r+b") as stream:
+            stream.truncate(size)
+
+        tokenizer = portable / "tokenizer.json"
+        tokenizer.write_text(tokenizer.read_text() + "\n")
+        with self.assertRaisesRegex(ValueError, "tokenizer files differ"):
+            DecisionModel(portable, device="cpu")
+
+    def test_export_integrity_covers_weight_index_and_all_referenced_shards(self):
+        from puzuo.artifacts.deployment import (
+            INTEGRITY_FILES,
+            check_integrity,
+            write_integrity,
+        )
+
+        directory = self.root / "sharded-export"
+        directory.mkdir()
+        for filename in (*INTEGRITY_FILES, "tokenizer.json"):
+            (directory / filename).write_bytes(b"{}")
+        first = directory / "model-00001-of-00002.safetensors"
+        second = directory / "model-00002-of-00002.safetensors"
+        first.write_bytes(b"first")
+        second.write_bytes(b"second")
+        index = directory / "model.safetensors.index.json"
+        content = json.dumps(
+            {"weight_map": {"q": first.name, "k": first.name, "v": second.name}}
+        )
+        index.write_text(content)
+        write_integrity(directory)
+        files = json.loads((directory / "integrity.json").read_text())["files_sha256"]
+        self.assertEqual(
+            set(files), {*INTEGRITY_FILES, index.name, first.name, second.name}
+        )
+        check_integrity(directory)
+
+        index.write_text(content + "\n")
+        with self.assertRaisesRegex(
+            ValueError, "model.safetensors.index.json: SHA-256 differs"
+        ):
+            check_integrity(directory)
+        index.write_text(content)
+        second.write_bytes(b"edited")
+        with self.assertRaisesRegex(
+            ValueError, "model-00002-of-00002.safetensors: SHA-256 differs"
+        ):
+            check_integrity(directory)
+
+    def test_specialized_pointwise_prompt_keeps_rendering_for_active_views(self):
+        from puzuo.core.pointwise import deployment_views
+        from puzuo.core.templates import DecisionPrompt
+        from puzuo.inference import DecisionModel
+        from puzuo.runs.snapshot import read_definition
+
+        save_tiny_qwen3(self.base)
+        self.config.update(
+            template="independent",
+            readout="question-mean",
+            types=["noul", "choice"],
+            deployment={"choice_strategy": "pointwise"},
+            prompt={"binary_text": {"false": "Reject", "true": "Accept"}},
+        )
+        self.config["data"]["choice_strategy"] = "both"
+        self.write_model()
+        run = self.train()
+        self.command("export", run, "--device", "cpu")
+        export = run / "export"
+        model = DecisionModel(export, device="cpu")
+        original = DecisionPrompt(
+            model.prompt.tokenizer, read_definition(run)["decision"]
+        )
+        request = {
+            "state": self.record["state"],
+            "questions": {
+                **self.record["questions"],
+                "pick": {
+                    "type": "choice",
+                    "instructions": "Choose",
+                    "criteria": {"x": "one", "y": "two"},
+                },
+            },
+        }
+        expanded, _ = deployment_views(request, "pointwise", model.prompt)
+        for key, question in expanded["questions"].items():
+            before = original.render(request["state"], key, question)
+            after = model.prompt.render(request["state"], key, question)
+            self.assertEqual(
+                (before.text, before.input_ids), (after.text, after.input_ids)
+            )
+            if "_candidate" in question:
+                self.assertIn("A. Reject\nB. Accept", after.text)
+        self.assertEqual(set(model.predict(request)["answers"]), {"q", "pick"})
+        template = (export / "prompt.jinja").read_text()
+        self.assertNotIn("model_type", template)
+        self.assertNotIn("question.anchor", template)
+        with self.assertRaisesRegex(ValueError, "this export uses pointwise"):
+            model.predict(request, choice_strategy="listwise")
+
+    def test_deployment_noncontiguous_rows_keep_the_exact_order(self):
+        from types import SimpleNamespace
+
+        from puzuo.artifacts.deployment import deployment_tasks, row_selection
+
+        rows = ["A", "B", "C", "D"]
+        prompt = SimpleNamespace(
+            row_of={label: i for i, label in enumerate(rows)},
+            view_labels={"noul": ["C", "A"], "choice": rows},
+        )
+        tasks = {kind: row_selection(prompt, kind) for kind in prompt.view_labels}
+        self.assertEqual(
+            tasks,
+            {
+                "noul": {"indices": [2, 0]},
+                "choice": {"start": 0, "count": 4},
+            },
+        )
+        spec = {"tasks": tasks, "choice_strategy": "listwise"}
+        self.assertEqual(
+            deployment_tasks(spec, rows)["labels"],
+            prompt.view_labels,
+        )
+        tasks["noul"] = {"indices": [2, 2]}
+        with self.assertRaisesRegex(ValueError, "distinct valid head row indices"):
+            deployment_tasks(spec, rows)
 
     def test_yaml_configurations_share_a_directory_and_keep_only_requested_checkpoints(
         self,
@@ -1135,19 +1390,18 @@ class LocalInferenceTests(unittest.TestCase):
             {path.name for path in run.iterdir()},
             {
                 "run.yaml",
-                "train.log",
+                "logs",
                 "checkpoints",
                 "components",
-                "prepared",
                 "export",
-                "metrics.jsonl",
+                "provenance",
             },
         )
         self.assertEqual(read_definition(run)["model"], str(first))
-        self.assertIn("validation step=3", (run / "train.log").read_text())
+        self.assertIn("validation step=3", (run / "logs/train.log").read_text())
         history = [
             json.loads(line)
-            for line in (run / "metrics.jsonl").read_text().splitlines()
+            for line in (run / "logs/metrics.jsonl").read_text().splitlines()
         ]
         self.assertEqual(history.pop()["event"], "training_summary")
         self.assertEqual(
@@ -1171,7 +1425,12 @@ class LocalInferenceTests(unittest.TestCase):
                 "training_state.pt",
             },
         )
-        self.assertTrue((run / "export/components/heads/linear/__init__.py").is_file())
+        self.assertTrue((run / "components/heads/linear/__init__.py").is_file())
+        self.assertFalse((run / "export/components").exists())
+        self.assertEqual(
+            {path.name for path in (run / "logs").iterdir()},
+            {"train.log", "metrics.jsonl"},
+        )
         self.assertIn(
             "q",
             DecisionModel(run / "export", device="cpu").predict(self.record)["answers"],
@@ -1212,13 +1471,13 @@ class LocalInferenceTests(unittest.TestCase):
             run = Path(self.command("train", self.model, "--device", "cpu").strip())
         self.assertIn("\r", terminal.getvalue())
         self.assertIn("100% 3/3", terminal.getvalue())
-        log = (run / "train.log").read_bytes()
+        log = (run / "logs/train.log").read_bytes()
         self.assertNotIn(b"\r", log)
         self.assertNotIn(b"\x1b", log)
         self.assertIn(b"step=3/3", log)
         history = [
             json.loads(line)
-            for line in (run / "metrics.jsonl").read_text().splitlines()
+            for line in (run / "logs/metrics.jsonl").read_text().splitlines()
         ]
         self.assertEqual(history.pop()["event"], "training_summary")
         self.assertEqual(
@@ -1226,8 +1485,8 @@ class LocalInferenceTests(unittest.TestCase):
             [("train", 1), ("validation", 2), ("train", 3), ("validation", 3)],
         )
         info = json.loads(self.command("runs", "show", run, "--json"))
-        self.assertEqual(info["metrics_file"], str(run / "metrics.jsonl"))
-        self.assertEqual(info["train_log"], str(run / "train.log"))
+        self.assertEqual(info["metrics_file"], str(run / "logs/metrics.jsonl"))
+        self.assertEqual(info["train_log"], str(run / "logs/train.log"))
 
     def test_parallel_runs_publish_distinct_versions(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -1275,6 +1534,10 @@ class LocalInferenceTests(unittest.TestCase):
         from component_matrix import smoke_recipe
 
         repo = Path(__file__).resolve().parents[1]
+        self.prompt_components.rename(self.root / "retired-components")
+        from puzuo.core.component_manifest import init_components
+
+        init_components(self.prompt_components, BUNDLED_COMPONENTS)
         example = self.root / "recipes" / "example"
         copytree(repo / "recipes" / "example", example)
         copytree(repo / "data" / "example", self.root / "data" / "example")
@@ -1292,7 +1555,7 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertEqual(Path(report["output"]), self.root / "outputs" / config["name"])
         self.assertEqual(
             report["sources"]["template"],
-            str(BUNDLED_COMPONENTS / "templates/independent/independent.jinja"),
+            str(self.prompt_components / "templates/independent/independent.jinja"),
         )
         self.assertEqual(
             set(report["previews"]), {"needs_review", "next_action", "priority"}
@@ -1323,7 +1586,6 @@ class LocalInferenceTests(unittest.TestCase):
 
         save_tiny_qwen3(self.base)
         component_dir = self.root / "components"
-        self.command("components", "init", "--dir", component_dir)
         heads = component_dir / "heads"
         head_dir = heads / "project_implementation"
         head_dir.mkdir()
@@ -1346,10 +1608,9 @@ class LocalInferenceTests(unittest.TestCase):
             "    return nn.Sequential(nn.Linear(input_size, width), nn.Tanh(), nn.Linear(width, output_size))\n"
         )
         with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit):
-            self.command("components", "init", "--dir", component_dir)
+            self.command("components", "init")
         self.assertIn("already exists", errors.getvalue())
 
-        readout = component_dir / "readouts/question_mean.py"
         template = component_dir / "templates/independent/independent.jinja"
         labels = component_dir / "labels/inspection.json"
         labels.write_text(
@@ -1357,9 +1618,7 @@ class LocalInferenceTests(unittest.TestCase):
         )
         with template.open("a") as stream:
             stream.write("\nReview from the project component directory.\n")
-        components_report = json.loads(
-            self.command("components", "check", "--dir", component_dir, "--json")
-        )
+        components_report = json.loads(self.command("components", "check", "--json"))
         self.assertTrue(components_report["ok"], components_report["issues"])
         # Listing and model compilation only execute the implementations they need.
         (heads / "other.py").write_text(
@@ -1367,12 +1626,9 @@ class LocalInferenceTests(unittest.TestCase):
         )
         self.assertIn(
             "own-head",
-            self.command(
-                "components", "list", "--dir", component_dir, "--kind", "heads"
-            ),
+            self.command("components", "list", "--kind", "heads"),
         )
         self.config.update(
-            components="../components",
             template="independent",
             readout="question-mean",
             types=["noul"],
@@ -1403,33 +1659,47 @@ class LocalInferenceTests(unittest.TestCase):
         contents = source.read_text()
         source.write_text(contents + "\n# Changed implementation.\n")
         self.command("evaluate", run, "--device", "cpu")
-        self.command("export", run, "--device", "cpu")
+        external = run / "export-external"
+        self.command("export", run, "--device", "cpu", "--output", external)
+        self.assertFalse((external / "components").exists())
+        with self.assertRaisesRegex(
+            ValueError, "implementation differs from the exported fingerprint"
+        ):
+            DecisionModel(external, device="cpu")
+        source.write_text(contents)
+        expected = DecisionModel(external, device="cpu").predict(self.record)
+        source.write_text(contents + "\n# Changed implementation.\n")
+        self.command("export", run, "--device", "cpu", "--include-component-code")
         source.unlink()
         helper.unlink()
-        readout.unlink()
         labels.unlink()
         template.write_text("{% if %}")
         merged = run / "export"
         merged_spec = json.loads((merged / "decision_config.json").read_text())
-        self.assertEqual(merged_spec["labels"]["noul"], ["Reject", "Accept"])
+        self.assertEqual(merged_spec["tasks"]["noul"], {"start": 0, "count": 2})
+        self.assertEqual(merged_spec["head"]["rows"][:2], ["Reject", "Accept"])
+        provenance = json.loads((run / "provenance/export.json").read_text())
         self.assertEqual(
-            merged_spec["data_components"], saved_run["decision"]["data_components"]
+            provenance["component_sha256"], saved_run["decision"]["data_components"]
         )
         relocated = self.root / "relocated"
         merged.rename(relocated)
-        model = DecisionModel(relocated, device="cpu")
-        self.assertEqual(model.predict(self.record)["answers"]["q"]["type"], "noul")
+        with self.assertRaisesRegex(
+            ValueError, "export contains component Python code"
+        ):
+            DecisionModel(relocated, device="cpu")
+        model = DecisionModel(relocated, device="cpu", trust_export_code=True)
+        self.assertEqual(model.predict(self.record), expected)
         asset = relocated / "components/heads/own-head/helper.py"
         asset.write_text("# edited after export\n")
         with self.assertRaisesRegex(
             ValueError, "component source differs from the saved fingerprint"
         ):
-            DecisionModel(relocated, device="cpu")
+            DecisionModel(relocated, device="cpu", trust_export_code=True)
 
     def test_model_check_uses_standard_labels_from_the_project_components(self):
         save_tiny_qwen3(self.base)
         component_dir = self.root / "components"
-        self.command("components", "init", "--dir", component_dir)
         labels = component_dir / "labels/standard.json"
         labels.write_text(
             json.dumps(
@@ -1444,9 +1714,7 @@ class LocalInferenceTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        self.config.update(
-            components="../components", template="independent", readout="question-mean"
-        )
+        self.config.update(template="independent", readout="question-mean")
         self.write_model()
         report = json.loads(self.command("check", self.model, "--json"))
         self.assertTrue(report["ok"], report["conflicts"])
@@ -1459,26 +1727,12 @@ class LocalInferenceTests(unittest.TestCase):
 
         save_tiny_qwen3(self.base)
         component_dir = self.root / "components"
-        self.command("components", "init", "--dir", component_dir)
-        (component_dir / "templates/independent/prompt.jinja").write_bytes(
-            self.prompt.read_bytes()
-        )
         template = component_dir / "templates/independent/prompt.jinja"
         template.write_text(
-            template_with_markers(
-                "{{ state }}\n{{ question.instructions }}\n{{ options_text }}"
+            inspection_template(
+                "{{ input.material }}\n{{ question.text }}\n"
+                "{% for option in options %}{{ option.label }}. {{ option.text }}\n{% endfor %}"
             )
-        )
-        (component_dir / "readouts/my_mean.py").write_text(
-            "class ConfiguredMean:\n"
-            "    interface_version = 1\n"
-            "    supports_packed = False\n"
-            "    question_pooling = 'mean'\n"
-            "    def configure(self, options):\n"
-            "        self.scale = options['scale']\n"
-            "    def __call__(self, hidden, mask, lengths, packed):\n"
-            "        return hidden.float().masked_fill(~mask.unsqueeze(-1), 0).sum(1) / lengths.unsqueeze(-1) * self.scale\n"
-            'COMPONENTS = {"my-mean": ConfiguredMean}\n'
         )
         self.record["questions"]["q"]["type"] = "noul"
         self.record["questions"]["rating"] = {
@@ -1491,9 +1745,8 @@ class LocalInferenceTests(unittest.TestCase):
             state = json.loads(path.read_text())["state"]
             path.write_text(json.dumps({**self.record, "state": state}) + "\n")
         self.config.update(
-            components="../components",
             types=["noul", "score"],
-            readout={"name": "my-mean", "options": {"scale": 2}},
+            readout="question-mean",
             head="linear",
         )
         self.config["training"]["batch_size"] = 2
@@ -1533,17 +1786,22 @@ class LocalInferenceTests(unittest.TestCase):
         save_tiny_qwen3(self.base)
         self.config["readout"] = "narrow"
         self.write_model()
-        entry = self.prompt_components / "readouts/narrow.py"
-        for method in (
-            "__call__(self, hidden, mask, lengths, packed)",
-            "pool_from_inputs(self, hidden, mask, lengths, packed, inputs)",
-        ):
-            entry.write_text(
-                f"class Narrow:\n    interface_version = 1\n    supports_packed = False\n"
-                f"    def {method}:\n        return hidden[:, 0, :1]\n"
-                'COMPONENTS = {"narrow": Narrow}\n'
-            )
-            report = preview(self.model)
+        from puzuo.core.readouts import READOUTS
+
+        class Narrow:
+            interface_version = 1
+            supports_packed = False
+
+            def __call__(self, hidden, mask, lengths, packed):
+                return hidden[:, 0, :1]
+
+        class InputNarrow(Narrow):
+            def pool_from_inputs(self, hidden, mask, lengths, packed, inputs):
+                return self(hidden, mask, lengths, packed)
+
+        for implementation in (Narrow, InputNarrow):
+            with patch.dict(READOUTS, {"narrow": implementation}):
+                report = preview(self.model)
             self.assertFalse(report["ok"])
             self.assertFalse(report["coverage"]["model_shapes"])
             self.assertIn(
@@ -1737,14 +1995,18 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_noul_directory_trains_from_own_template_and_exports_snapshot(self):
+        from puzuo.core.templates import DecisionPrompt
         from puzuo.inference import DecisionModel
         from puzuo.runs.snapshot import read_definition
 
         save_tiny_qwen3(self.base)
         self.prompt.write_text(
-            self.prompt.read_text().replace(
-                "\nQuestion:", "\nType: {{ question.type }}\nQuestion:"
+            self.prompt.read_text()
+            .replace(
+                "\n{{ markers.material_separator }}",
+                "\nType: {{ question.type }}\n{{ markers.material_separator }}",
             )
+            .replace("{{ option.text }}", "{{ option.text }}{{ option.end }}")
         )
         check = json.loads(self.command("check", self.model, "--json"))
         self.assertTrue(check["ok"])
@@ -1772,6 +2034,7 @@ class LocalInferenceTests(unittest.TestCase):
             (manifest["name"], manifest["version"]), ("inspection-review", 1)
         )
         self.assertIn("Type: {{ question.type }}", manifest["decision"]["body"])
+        self.assertIn("{{ option.end }}", manifest["decision"]["body"])
         self.prompt.unlink()
         report = json.loads(
             self.command("evaluate", run, "--split", "test", "--device", "cpu")
@@ -1779,6 +2042,12 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertIn("noul", report["metrics"])
         self.command("export", run, "--device", "cpu")
         model = DecisionModel(run / "export", device="cpu")
+        exported_source = (run / "export" / "prompt.jinja").read_text()
+        self.assertNotIn("option.end", exported_source)
+        original = DecisionPrompt(model.prompt.tokenizer, manifest["decision"])
+        inputs = (self.record["state"], "q", self.record["questions"]["q"])
+        before, after = original.render(*inputs), model.prompt.render(*inputs)
+        self.assertEqual((before.text, before.input_ids), (after.text, after.input_ids))
         result = model.predict(self.record)
         self.assertEqual(result["model"], "inspection-review")
         answer = result["answers"]["q"]
@@ -1815,7 +2084,8 @@ class LocalInferenceTests(unittest.TestCase):
 
         self.prompt.write_text(
             self.prompt.read_text().replace(
-                "\nQuestion:", "\nAnswer the question.\nQuestion:"
+                "\n{{ markers.material_separator }}",
+                "\nAnswer the question.\n{{ markers.material_separator }}",
             )
         )
         changed = prepare_model(load_model(self.model), self.base)
@@ -1894,12 +2164,8 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertTrue(report["ok"])
         previewed = report["previews"]["q"]
         self.assertTrue(0 < previewed["material_end"] < previewed["tokens"])
-        self.prompt.write_text(
-            template_with_markers(
-                "{{ state }}\n{{ question.instructions }}\n" + self.anchor,
-                score_anchor=self.anchor,
-            )
-        )
+        self.config["prompt"] = {"material_separator": None}
+        self.write_model()
         report = preview(self.model)
         self.assertFalse(report["ok"])
         self.assertIn("requires material_separator", report["conflicts"][0]["message"])
@@ -1916,10 +2182,11 @@ class LocalInferenceTests(unittest.TestCase):
                 source
                 if separator is None
                 else source.replace(
-                    'material_separator: "Question:"',
-                    f'material_separator: "{separator}"',
-                ).replace("\nQuestion:", "\n" + separator + "\nQuestion:")
+                    "{{ markers.material_separator }} {{ question.text }}",
+                    "{{ markers.material_separator }}\nQuestion: {{ question.text }}",
+                )
             )
+            self.config["prompt"] = {"material_separator": separator or "Question:"}
             for attention in ("causal", "prefix", "blocks"):
                 with self.subTest(separator=separator, attention=attention):
                     self.config["backbone"]["attention"] = attention
@@ -1946,35 +2213,74 @@ class LocalInferenceTests(unittest.TestCase):
                         self.assertEqual((prompt, item["tokens"]), expected[separator])
                         self.assertTrue(0 < item["material_end"] < item["tokens"])
 
-        self.config["backbone"]["attention"] = "causal"
-        self.write_model()
         for count in (0, 2):
-            with self.subTest(separator_count=count):
-                self.prompt.write_text(
-                    template_with_markers(
-                        "{{ material_text }}\n"
-                        + "<material_end>\n" * count
-                        + "{{ question_text }}",
-                        material_separator="<material_end>",
-                    )
+            self.prompt.write_text(
+                inspection_template(
+                    "{{ input.material }}\n"
+                    + "{{ markers.material_separator }}\n" * count
+                    + "{{ question.text }}"
                 )
-                conflict = preview(self.model)["conflicts"][0]
-                self.assertIn(
-                    "exactly one material_separator '<material_end>'",
-                    conflict["message"],
-                )
-        self.prompt.write_text(
-            template_with_markers(
-                "{{ material_text }}\n{{ question_text }}\n" + self.anchor,
-                material_separator=self.anchor,
-                score_anchor=self.anchor,
             )
-        )
+            self.config["prompt"] = {"material_separator": "<material_end>"}
+            for attention in ("causal", "prefix", "blocks"):
+                with self.subTest(separator_count=count, attention=attention):
+                    self.config["backbone"]["attention"] = attention
+                    self.write_model()
+                    report = preview(self.model)
+                    if attention == "causal":
+                        self.assertTrue(report["ok"], report["conflicts"])
+                    else:
+                        self.assertIn(
+                            "exactly one material_separator '<material_end>'",
+                            report["conflicts"][0]["message"],
+                        )
+        self.config["prompt"] = {"material_separator": self.anchor}
+        self.config["backbone"]["attention"] = "prefix"
+        self.config["readout"] = "question-last"
+        self.write_model()
         conflict = preview(self.model)["conflicts"][0]
         self.assertIn(
             "material_separator and score_anchor must use different markers",
             conflict["message"],
         )
+
+    def test_recipe_validates_prompt_markers_for_the_selected_modes(self):
+        from puzuo.check import preview
+
+        save_tiny_qwen3(self.base)
+        self.config["template"] = "independent"
+        cases = (
+            ("causal", "question-mean", None, None, None),
+            ("causal", "question-mean", None, {"llama": self.anchor}, None),
+            ("causal", "question-last", None, self.anchor, None),
+            ("causal", "question-last", None, None, "requires score_anchor"),
+            ("prefix", "question-mean", "<material_end>", "multi token anchor", None),
+            ("prefix", "question-mean", None, None, "requires material_separator"),
+            ("blocks", "question-mean", "<material_end>", None, None),
+            ("blocks", "question-last", "<material_end>", self.anchor, None),
+        )
+        for attention, readout, separator, anchor, error in cases:
+            with self.subTest(
+                attention=attention, readout=readout, separator=separator, anchor=anchor
+            ):
+                self.config["backbone"]["attention"] = attention
+                self.config["readout"] = readout
+                self.config["prompt"] = {
+                    "material_separator": separator,
+                    "score_anchor": anchor,
+                }
+                self.write_model()
+                report = preview(self.model)
+                if error:
+                    self.assertFalse(report["ok"])
+                    self.assertIn(error, report["conflicts"][0]["message"])
+                else:
+                    self.assertTrue(report["ok"], report["conflicts"])
+                    item = report["previews"]["q"]
+                    self.assertEqual("material_end" in item, attention != "causal")
+                    self.assertEqual("anchor" in item, readout == "question-last")
+                    if separator is None:
+                        self.assertNotIn("<material_end>", item["prompt"])
 
     def test_question_last_requires_one_explicit_anchor_and_checks_the_rendered_token(
         self,
@@ -1989,11 +2295,9 @@ class LocalInferenceTests(unittest.TestCase):
             ("A B", "must encode to one scoring token"),
         ):
             with self.subTest(anchor=value):
-                self.prompt.write_text(
-                    template_with_markers("N")
-                    if value is None
-                    else template_with_markers("N" + value, score_anchor=value)
-                )
+                self.config["prompt"] = {"score_anchor": value}
+                self.write_model()
+                self.prompt.write_text(inspection_template("N" + (value or "")))
                 report = preview(self.model)
                 self.assertEqual(report["conflicts"][0]["code"], "template.anchor")
                 self.assertIn(expected, report["conflicts"][0]["message"])
@@ -2006,18 +2310,20 @@ class LocalInferenceTests(unittest.TestCase):
                             "train", self.model / "model.yaml", "--device", "cpu"
                         )
                     self.assertIn("[template.anchor]", errors.getvalue())
-        self.prompt.write_text(template_with_markers("No", score_anchor="o"))
+        self.config["prompt"] = {"score_anchor": "o"}
+        self.write_model()
+        self.prompt.write_text(inspection_template("No"))
         report = preview(self.model)
         self.assertFalse(report["ok"])
         self.assertEqual(report["conflicts"][0]["code"], "template.anchor")
         self.assertRegex(
             report["conflicts"][0]["message"], r"expected final token .* got .* 'No'"
         )
-        self.prompt.write_text(template_with_markers("N\no", score_anchor="o"))
+        self.prompt.write_text(inspection_template("N\no"))
         report = preview(self.model)
         self.assertTrue(report["ok"], report["conflicts"])
         self.assertEqual(report["previews"]["q"]["anchor"]["text"], "o")
-        self.prompt.write_text(template_with_markers("N\no\n\n", score_anchor="o"))
+        self.prompt.write_text(inspection_template("N\no\n\n"))
         self.assertEqual(preview(self.model)["conflicts"][0]["code"], "template.anchor")
 
     def test_independent_template_places_anchor_only_for_last_readout(self):
@@ -2096,12 +2402,12 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertTrue(item["prompt"].endswith(self.anchor))
 
         self.prompt.write_text(
-            template_with_markers(
-                "<|im_start|>user\n{{ question_text }}<|im_end|>\n<|im_start|>assistant\n<|im_end|>",
-                score_anchor="<|im_end|>",
+            inspection_template(
+                "<|im_start|>user\n{{ question.text }}<|im_end|>\n<|im_start|>assistant\n<|im_end|>"
             )
         )
         self.config["template"] = "inspection-prompt"
+        self.config["prompt"] = {"score_anchor": "<|im_end|>"}
         self.config["backbone"]["attention"] = "causal"
         self.write_model()
         report = preview(self.model)
@@ -2161,7 +2467,6 @@ class LocalInferenceTests(unittest.TestCase):
             Qwen3_5TextConfig,
         )
 
-        from puzuo.formats import NATIVE_TEMPLATE_FORMAT
         from puzuo.inference import DecisionModel
 
         tokenizer = tiny_qwen_tokenizer(standard_choice_labels())
@@ -2204,9 +2509,11 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertEqual(config["model_type"], "qwen3_5_text")
         self.assertEqual(config["architectures"], ["Qwen3_5TextModel"])
         spec = json.loads((merged / "decision_config.json").read_text())
-        self.assertEqual(spec["format_id"], NATIVE_TEMPLATE_FORMAT)
-        self.assertEqual(spec["types"], ["noul", "choice", "score"])
-        self.assertEqual(set(spec["labels"]), set(spec["types"]))
+        self.assertEqual(spec["format_id"], "puzuo-decision-v1")
+        self.assertEqual(list(spec["tasks"]), ["noul", "choice", "score"])
+        self.assertTrue(
+            all("start" in row or "indices" in row for row in spec["tasks"].values())
+        )
         answer = DecisionModel(merged, device="cpu").predict(self.record)["answers"][
             "q"
         ]

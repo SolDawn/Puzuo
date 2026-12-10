@@ -6,4 +6,4 @@ Include the Puzuo version or commit, affected command, dependency versions, obse
 
 Backbone, readout, and head extensions are installed Python code. Install extensions from sources you trust. Review the upstream source and terms when obtaining checkpoints or datasets for a reproduction.
 
-PyTorch distributed training checkpoints use Python-serialized metadata. Open FSDP run directories only from trusted sources. Share the standalone model produced by `puzuo export` for inference.
+PyTorch distributed training checkpoints use Python-serialized metadata. Open FSDP run directories only from trusted sources. Share the standalone model produced by `puzuo export` for inference. Inference rejects Python embedded in an export by default. Enable `--trust-export-code` only for an export from a source you trust. File hashes check integrity against the manifest supplied with the export.

@@ -9,5 +9,5 @@ Run the bundled example from the [quick start](../../README.md#quick-start), or 
 | [Getting started](guide.md) | Installation, local weights, JSONL, and a complete example |
 | [Configuration](reference.md) | Supported checkpoints, recipe combinations, and training options |
 | [Commands](commands.md) | CLI arguments and outputs |
-| [Components and extensions](components.md) | Core question types and backbones, four extensible component categories, and component synchronization |
+| [Components and extensions](components.md) | Core question types and backbones, three project component categories, and component synchronization |
 | [Artifacts and deployment](artifacts.md) | Training runs, checkpoints, and merged models |

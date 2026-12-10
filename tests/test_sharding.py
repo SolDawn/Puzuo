@@ -216,7 +216,7 @@ class TrainingStorageTests(unittest.TestCase):
             self.assertEqual(records[0], records[1])
             metrics = [
                 json.loads(line)
-                for line in (first / "metrics.jsonl").read_text().splitlines()
+                for line in (first / "logs/metrics.jsonl").read_text().splitlines()
             ]
             (inline,) = [
                 row["metrics"]["choice"]
@@ -336,7 +336,9 @@ class TrainingStorageTests(unittest.TestCase):
 
             run(["train", recipe], distributed=True)
             first, resumed = (root / "runs" / v for v in ("v1", "v2"))
-            summary = json.loads((first / "metrics.jsonl").read_text().splitlines()[-1])
+            summary = json.loads(
+                (first / "logs/metrics.jsonl").read_text().splitlines()[-1]
+            )
             self.assertEqual(len(summary["peak_allocated_bytes_by_rank"]), 2)
             self.assertEqual(
                 summary["peak_allocated_bytes"],
@@ -350,12 +352,12 @@ class TrainingStorageTests(unittest.TestCase):
             ):
                 self.assertIn(
                     "Writing sharded checkpoint in background",
-                    (first / "train.log").read_text(),
+                    (first / "logs/train.log").read_text(),
                 )
             if torch.cuda.is_bf16_supported():
                 self.assertIn(
                     "BF16 parameter gathering, FP32 gradient reduction",
-                    (first / "train.log").read_text(),
+                    (first / "logs/train.log").read_text(),
                 )
             run(
                 [

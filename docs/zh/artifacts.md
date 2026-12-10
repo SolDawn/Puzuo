@@ -6,17 +6,20 @@
 
 ```text
 outputs/order-review/v1/
-├── train.log
-├── metrics.jsonl
+├── logs/
+│   ├── train.log
+│   └── metrics.jsonl
 ├── run.yaml
 ├── components/
-├── prepared/
+├── prepared/                            # data.snapshot_prepared: true 时生成
 ├── checkpoints/
 │   └── step-00000500/
 │       ├── adapter_config.json
 │       ├── adapter_model.safetensors
 │       ├── decision_head.safetensors
 │       └── training_state.pt
+├── provenance/
+│   └── export.json
 └── export/                              # 开启合并或主动导出时生成
 ```
 
@@ -30,20 +33,20 @@ PiSSA 训练版本还包含 `pissa-initial.safetensors`，其中保存第一次�
 
 | 文件 | 适合查看的内容 |
 | --- | --- |
-| `train.log` | 从加载训练模型开始的文本日志，包括训练配置摘要、验证结果、检查点路径和自动导出结果 |
-| `metrics.jsonl` | 每行一个带 UTC 时间和全局优化器步数的 JSON 对象，可以跨版本比较或绘制曲线 |
+| `logs/train.log` | 从加载训练模型开始的文本日志，包括训练配置摘要、验证结果、检查点路径和自动导出结果 |
+| `logs/metrics.jsonl` | 每行一个带 UTC 时间和全局优化器步数的 JSON 对象，可以跨版本比较或绘制曲线 |
 
 `event: train` 记录当前优化器步的 loss、各参数组实际使用的学习率（例如 LoRA+ 的 `lora_A`、`lora_B` 以及同时训练的 `head`）、累计题目和前向 token 数。每个版本的第一步、最后一步和 `training.logging_steps` 指定的间隔都会记录。吞吐和 ETA 根据本版本开始执行优化器步以来的耗时估算。续训继承全局步数与累计计数，单独记录本次的速度和耗时。
 
 启用 `training.eval_steps` 后，每次验证额外写一条 `event: validation`，记录实际 choice 策略和每个题型的指标。单独运行 `evaluate --output` 生成的报告仍保存在指定位置。
 
-每个版本的 `components/` 保存选中的 Python 源码和配套文件。评估、续训与导出读取该快照并验证指纹。运行定义保存模板正文、标签，以及从框架适配代码解析出的主干设置。续训、评估和导出时会与当前适配器核对。通过 entry point 安装的扩展会记录并校验包名、版本、入口和模块指纹。
+训练版本在 `components/` 保存当次选用的评分头源码和配套资源。评估、续训与导出读取该快照并验证指纹。运行定义保存模板正文、标签，以及从框架适配代码解析出的主干设置。续训、评估和导出时会与当前适配器核对。
 
 在项目根目录用 `puzuo runs list` 查找运行版本，用 `puzuo runs show outputs/order-review/v1` 查看该版本已保存的检查点、默认导出和评测报告。
 
 ### 跨版本兼容
 
-- **共享缓存。** 分词器、配方、数据准备代码或相关依赖的指纹发生变化时，新训练会自动准备新的缓存条目。每个训练版本自带当时使用的分片。
+- **共享缓存。** 分词器、配方、数据准备代码或相关依赖的指纹发生变化时，新训练会自动准备新的缓存条目。开启 `data.snapshot_prepared` 可以随训练版本保存分片。
 - **训练检查点。** 续训要求依赖版本和训练代码指纹与记录一致。升级后需要继续训练时，使用原来的训练环境。评测和导出会检查产物格式、主干权重、适配器和扩展。
 - **独立导出。** 推理会检查保存的配置、组件源码和主干要求。重要模型可以保留其导出环境。若新版框架拒绝旧产物格式，使用与产物匹配的 Puzuo 版本和环境加载或导出。
 
@@ -76,11 +79,19 @@ puzuo export outputs/order-review/v1 --device cpu
 
 `training.export_on_finish: true` 会在训练成功后从最终 checkpoint 合并，写入 `vN/export/`。也可以稍后用 `puzuo export` 手动合并，并用 `--output` 选择目录。合并失败后可以用已保存的 checkpoint 重试。
 
-导出目录包含合并权重、分词器、评分头和选中的组件。部署环境需安装记录的 entry point 扩展。导出保留配方的注意力模式、模板和取分位置。推理默认使用 SDPA，显式指定的 `infer --attention-backend` 必须兼容保存的注意力模式。用 Gemma 3 或 Qwen3.5 复合权重训练时，导出保存其中的文本主干。
+默认导出目录只有主干权重、分词器、评分头、`prompt.jinja`、`decision_config.json` 和 `integrity.json`。部署时把导出目录整个复制即可。旁边的 `provenance/<导出名>.json` 随训练 run 保留，每个导出分别保存溯源记录，INT8 也一样。导出保留配方的注意力模式、模板和取分位置。推理默认使用 SDPA，显式指定的 `infer --attention-backend` 必须兼容保存的注意力模式。用 Gemma 3 或 Qwen3.5 复合权重训练时，导出保存其中的文本主干。
 
 将 LoRA 合并到 BF16 主干时，更新后的权重会舍入到 BF16。与合并前的 checkpoint 评测相比，选项概率可能略有变化，得分接近的两个选项可能交换顺序。
 
-导出配置的 `deployment.attention_backend` 记录默认推理后端。`calibration.method` 标明温度来自导出时拟合（`fitted`）、评测报告（`evaluation_report`）或单位温度（`unit`）。校准数据指纹与检查点一起保存在同一配置里。
+`decision_config.json` 声明部署主干、题型、评分头、答案代号行序、渲染约定和运行时温度。[部署 JSON Schema](../../puzuo/schemas/decision.schema.json)
+
+部署框架通过 `format_id: "puzuo-decision-v1"` 识别 Puzuo 部署格式及其版本。`name` 来自模型配方，推理响应会将它返回在 `model` 字段中。升级部署格式后，请从训练 checkpoint 重新导出。
+
+答案代号仅在 `head.rows` 中保存一份。各题型用 `start` 和 `count` 引用连续行，非连续行使用有序的 `indices`。导出时按选中的主干和读出展开内置模板。导出固定选项策略，切换策略需要重新导出。
+
+`provenance/<导出名>.json` 保存 checkpoint 身份、训练与组件配置、依赖指纹、校准方法和来源。`integrity.json` 校验分词器、模板、配置、评分头和主干权重。单文件权重校验 `model.safetensors`，分片权重校验索引及其引用的每个分片。实验启动脚本、调度日志和对照评测放在 `experiments/<名称>/`，框架日志放在训练 run 的 `logs/`。
+
+默认导出记录 `head.type` 和 `head.implementation_sha256`。Puzuo 从部署项目的 `components/` 按名称查找评分头，项目没有该目录时使用安装包提供的组件目录，并核对实现指纹。要把当次的评分头源码随模型一起交付，用 `--include-component-code` 导出，自动导出则设置 `training.export_include_component_code: true`。只对信任的模型使用 `infer --trust-export-code`、`evaluate --trust-export-code` 或 `DecisionModel(..., trust_export_code=True)`。其他部署框架需要提供与导出评分头等价的推理实现。
 
 ```bash
 puzuo infer --model outputs/order-review/v1/export --request ./request.json --device cpu
@@ -103,7 +114,9 @@ LoRA（含 PiSSA）、只训评分头和全参训练的检查点均可导出 INT
 
 ## 版本分片与共享缓存
 
-训练在发布版本前将所有已配置的分片保存到 `prepared/<分片名>.jsonl`。训练集的训练和评测准备参数不同时，额外保存 `prepared/train-evaluation.jsonl`，供 `evaluate --split train` 使用。已记录分片的评测、导出时拟合校准温度和快照续训都从版本读取数据。续训生成的新版本也持有整套分片。移走原始 JSONL 或清理共享缓存后，使用匹配的主干权重和运行环境即可继续这些操作。
+预处理数据默认只保存在共享缓存中（`data.snapshot_prepared: false`）。缓存清理后，续训、评测和校准可用原始 JSONL、匹配的权重和原数据准备环境重建分片。
+
+设置 `data.snapshot_prepared: true` 可随版本保存 `prepared/<分片名>.jsonl`。训练与评测的分片准备参数不同时，还会保存 `prepared/train-evaluation.jsonl`。带快照的版本可在原始 JSONL 移走或共享缓存清理后继续使用这些分片。
 
 新开一组实验，直接运行 `puzuo train`。它会读取各分片的原始 JSONL，按文件内容和实际准备设置查找共享缓存。下表假设上次训练的条目还在，其他条件相同。需要重新准备时，如果之前的另一组实验已生成匹配的分片，也会直接复用。
 
@@ -118,6 +131,6 @@ LoRA（含 PiSSA）、只训评分头和全参训练的检查点均可导出 INT
 
 缓存也记录数据准备代码及相关依赖的版本，例如 `tokenizers`。升级后指纹发生变化时，下一次新训练会按新指纹准备数据。
 
-分词缓存默认位于 `${XDG_CACHE_HOME:-~/.cache}/puzuo/prepared/`。设置 `PUZUO_CACHE` 后，分片存放在 `$PUZUO_CACHE/prepared/`。同一文件系统支持硬链接时，多个版本和缓存可以共享一份分片的磁盘空间。跨文件系统或无法创建硬链接时，每个版本各保存一份副本。请将分片视为只读。`runs show` 显示每份分片的逻辑大小。`cache size` 和 `cache prune` 面向跨项目的共享缓存。清理后，已有版本的分片依然可读，下一次新训练遇到缺失的条目会从原始 JSONL 重建。使用硬链接时，最后一个链接删除后才会释放对应的磁盘空间。
+分词缓存默认位于 `${XDG_CACHE_HOME:-~/.cache}/puzuo/prepared/`。设置 `PUZUO_CACHE` 后，分片存放在 `$PUZUO_CACHE/prepared/`。同一文件系统支持硬链接时，多个版本和缓存可以共享一份分片的磁盘空间。保存快照时，会在跨文件系统或无法创建硬链接的情况下复制分片。请将分片视为只读。`runs show` 显示每份分片的逻辑大小。`cache size` 和 `cache prune` 面向跨项目的共享缓存。清理后，已随版本保存的分片依然可读，下一次新训练遇到缺失的条目会从原始 JSONL 重建。使用硬链接时，最后一个链接删除后才会释放对应的磁盘空间。
 
 只训 Head 时，FP32 读出向量缓存在与 `prepared/` 同级的 `features/`。训练集和启用定期验证的验证集分别提取。同机兼容的多张 GPU 按整批分工提取未缓存的特征，再发布一份完整缓存。换 Head 命中缓存时，每批直接读取对应分片的特征、监督目标和选项映射，跳过主干前向计算以及提示词 token 的读取和填充。最后一条 `training_summary` 分别记录训练集、验证集是否命中缓存，并记录特征准备总耗时、实际后端、重算和共享前缀的微批次数、吞吐以及各 GPU 进程的峰值已分配字节数。

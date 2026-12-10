@@ -14,6 +14,7 @@ from .. import __version__
 from ..recipe.configuration import definition, file_sha256
 from ..formats import COMPONENTS_FORMAT
 from .catalog import (
+    BUNDLED_COMPONENTS,
     COMPONENT_NAME_PATTERN,
     PYTHON_GROUPS,
     SUFFIXES,
@@ -22,6 +23,19 @@ from .catalog import (
 )
 
 MANIFEST_FILE = "components.yaml"
+# Match the assets in the wheel. A source checkout can also have project-only files.
+DEFAULT_COMPONENT_FILES = frozenset(
+    {
+        "heads/cosine.py",
+        "heads/linear.py",
+        "heads/mixture.py",
+        "heads/mlp.py",
+        "heads/ordinal.py",
+        "labels/standard.json",
+        "templates/independent/independent.jinja",
+        "templates/joint/joint.jinja",
+    }
+)
 
 
 @contextmanager
@@ -137,7 +151,14 @@ def file_state(root, name):
 
 def bundled_hashes(bundled):
     entries = {}
-    for name in sorted(component_paths(bundled)):
+    paths = (
+        DEFAULT_COMPONENT_FILES
+        if bundled == BUNDLED_COMPONENTS
+        else component_paths(bundled)
+    )
+    for name in sorted(paths):
+        if not allowed_path(name):
+            raise ValueError(f"invalid bundled component path: {name!r}")
         state, digest = file_state(bundled, name)
         if state != "file":
             raise ValueError(f"{bundled / name}: expected a regular bundled file")
@@ -184,7 +205,7 @@ def init_components(destination, bundled):
             f"component directory already exists: {destination}; use puzuo components status or puzuo components update"
         )
     files = bundled_hashes(bundled)
-    components = bundled_components(bundled)
+    components = bundled_components(bundled, files)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent, prefix=".components-") as directory:
         staging = Path(directory) / "components"
@@ -218,24 +239,26 @@ def compare_file(known, baseline, local_state, local, offered):
     return "update-available" if local == baseline else "conflict"
 
 
-def component_sources(root, *, strict=False):
+def component_sources(root, *, strict=False, included=None):
     sources = defaultdict(set)
     for group in SUFFIXES:
         for item in component_files(root, group):
+            entry = python_entry(item.path) if group in PYTHON_GROUPS else item.path
+            source = entry.relative_to(root).as_posix()
+            if included is not None and source not in included:
+                continue
             if item.error is not None:
                 if strict:
                     raise ValueError(f"{item.path}: {item.error}")
                 continue
-            entry = python_entry(item.path) if group in PYTHON_GROUPS else item.path
-            source = entry.relative_to(root).as_posix()
             for name in item.declarations:
                 sources[f"{group}/{name}"].add(source)
     return sources
 
 
-def bundled_components(root):
+def bundled_components(root, files):
     result = {}
-    for name, sources in component_sources(root, strict=True).items():
+    for name, sources in component_sources(root, strict=True, included=files).items():
         if len(sources) != 1:
             raise ValueError(
                 f"{root}: multiple implementations for {name}: {', '.join(sorted(sources))}"
@@ -486,7 +509,8 @@ def update_component_manifest(root, previous, current, recorded, rows, *, existi
 
 def reconcile_components(root, bundled, *, update, prune):
     manifest = read_manifest(root)
-    offered, current = bundled_hashes(bundled), bundled_components(bundled)
+    offered = bundled_hashes(bundled)
+    current = bundled_components(bundled, offered)
     previous = (
         {name: item["source"] for name, item in manifest["components"].items()}
         if manifest

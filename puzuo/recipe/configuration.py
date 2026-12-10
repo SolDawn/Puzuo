@@ -59,6 +59,7 @@ OPTIONAL_TRAINING = LORA_OPTIONS | {
     "max_batch_tokens",
     "cosine_warmup_ratio",
     "cosine_schedule_steps",
+    "export_include_component_code",
 }
 
 
@@ -85,6 +86,7 @@ class Experiment:
     data_components: dict = field(default_factory=dict)
 
     deployment: dict = field(default_factory=dict)
+    snapshot_prepared: bool = False
 
     def base_path(self):
         path = self.components["backbone"]["path"]
@@ -247,14 +249,15 @@ def validate_task_weights(training, types):
             )
 
 
-def experiment_settings(raw, directory, components, *, default_output):
-    data = section(raw, "data", DATA_DEFAULTS, DATA_SPLITS)
+def recipe_data(raw, directory):
+    data = section(raw, "data", DATA_DEFAULTS, (*DATA_SPLITS, "snapshot_prepared"))
+    snapshot_prepared = data.pop("snapshot_prepared", False)
+    if type(snapshot_prepared) is not bool:
+        raise ValueError("data.snapshot_prepared must be boolean")
     data_files = {
         split: local_path(data.pop(split, None), directory, f"data.{split}")
         for split in DATA_SPLITS
     }
-    output_dir = local_path(raw.get("output", str(default_output)), directory, "output")
-    training = section(raw, "training", TRAINING_DEFAULTS, OPTIONAL_TRAINING)
     if data["choice_strategy"] not in ("listwise", "pointwise", "both"):
         raise ValueError("data.choice_strategy must be listwise, pointwise, or both")
     for key in ("choice_pair_fraction", "evaluation_pair_fraction"):
@@ -271,6 +274,15 @@ def experiment_settings(raw, directory, components, *, default_output):
         raise ValueError("data.seed must be an integer or null")
     if type(data["max_prompt_tokens"]) is not int or data["max_prompt_tokens"] < 1:
         raise ValueError("data.max_prompt_tokens must be a positive integer")
+    return data, data_files, snapshot_prepared
+
+
+def experiment_settings(raw, directory, components, *, default_output):
+    data, data_files, snapshot_prepared = recipe_data(raw, directory)
+    output_dir = local_path(raw.get("output", str(default_output)), directory, "output")
+    training = section(raw, "training", TRAINING_DEFAULTS, OPTIONAL_TRAINING)
+    if type(training.get("export_include_component_code", False)) is not bool:
+        raise ValueError("training.export_include_component_code must be boolean")
     explicit = raw.get("training", {})
     validate_task_weights(training, components["types"])
     resolve_training_mode(training, explicit)
@@ -314,5 +326,11 @@ def experiment_settings(raw, directory, components, *, default_output):
                 "joint layout uses whole requests and does not support shared_prefix_training or choice pairs"
             )
     return Experiment(
-        data, training, data_files, output_dir, components, deployment=deployment
+        data,
+        training,
+        data_files,
+        output_dir,
+        components,
+        deployment=deployment,
+        snapshot_prepared=snapshot_prepared,
     )

@@ -16,7 +16,7 @@ How Puzuo's composability works, and how to add your own pieces.
 - [Templates](#templates)
 - [Readouts](#readouts)
 - [Scoring heads](#scoring-heads)
-- [Three ways to extend](#three-ways-to-extend)
+- [Define project components](#define-project-components)
 - [Project component directories and version sync](#project-component-directories-and-version-sync)
 - [Interface versions](#interface-versions)
 
@@ -98,12 +98,11 @@ Every component carries two sets of strings:
 
 ### Custom capabilities and reserved prefixes
 
-Custom components may declare **their own** capability names to express extra prerequisites. For example, a readout that needs special backbone support:
+Custom components may declare **their own** capability names to express extra prerequisites. For example, a head that needs special backbone support:
 
 ```python
-class MyReadout:
+class MyHead:
     interface_version = 1
-    supports_packed = False
     requires = {"mycompany.rotary_variant"}
 ```
 
@@ -112,35 +111,28 @@ The matching backbone adapter declares `provides = {"mycompany.rotary_variant"}`
 **Restriction**: a custom component's `provides` must not contain capability names starting with `backbone.`, `task.`, `template.`, `readout.`, or `head.` — these carry built-in semantics and are reserved for the framework itself to declare. Violations report:
 
 ```
-readout 'my-readout' declares reserved capabilities: readout.packed
+head 'my-head' declares reserved capabilities: head.option_scores
 ```
 
-To say "supports packed", set `supports_packed = True`; the framework generates the corresponding capability from that, rather than letting you write the string yourself.
 
 ---
 
 ## Component directory layout and resolution
 
-Project component directories can supply heads, readouts, templates and answer-code tables. Installed Python packages can also register heads and readouts. Adding a question type requires a framework implementation and registry entry. A new backbone family requires a registered framework adapter. Run `puzuo components list` to see your installation’s question types, checkpoint `model_type` values and supported attention modes.
+The repository keeps its heads, templates and answer-code tables in the root `components/` directory. Add project components there alongside the defaults. Readouts, question types and backbone adapters are implemented in `puzuo/core/`. Use `puzuo components list` to see available choices.
 
 ### Directory structure
 
-Framework implementations live in `puzuo/core/`. Bundled components live in `puzuo/components/`. Project components use the same four groups in `./components/`.
+The source checkout already has these directories. In a new project, run `puzuo components init` to copy the complete bundled set.
 
 ```
 components/
-├── components.yaml          # Sync baseline: public names, source paths, file digests
 ├── heads/                # .py    scoring heads
 │   ├── linear.py             # linear, candidate-linear
 │   ├── mlp.py                # mlp, candidate-mlp, candidate-set
 │   ├── cosine.py
 │   ├── mixture.py            # gated-mixture
 │   └── ordinal.py
-├── readouts/             # .py    readouts
-│   ├── question_last.py
-│   ├── question_mean.py
-│   ├── question_anchor.py
-│   └── candidate_last.py
 ├── templates/            # .jinja templates
 │   ├── independent/
 │   │   └── independent.jinja
@@ -158,7 +150,7 @@ File extensions are a hard convention:
 | --- | --- | --- |
 | `labels` | `.json` | Top-level JSON `name` |
 | `templates` | `.jinja` | `name` in the opening Puzuo comment |
-| `heads` / `readouts` | `.py` | By the **public name in `COMPONENTS`** |
+| `heads` | `.py` | By the **public name in `COMPONENTS`** |
 
 Component references use declarations. Keep the declaration when moving a file to keep existing recipes working. Public names must be unique within each group. A template starts with a header like this.
 
@@ -170,7 +162,7 @@ name: independent
 
 ### Declaration rules for Python components
 
-Extension authors can import the optional head and readout typing protocols from `puzuo.api`.
+Extension authors can import the optional head typing protocols from `puzuo.api`.
 
 Every `.py` file (or directory containing `__init__.py`) must have a literal dict at **module top level**:
 
@@ -189,13 +181,9 @@ Rules:
 
 Resolution does a **static AST scan first**, then imports: the framework reads the source to find all `COMPONENTS` declarations, locates the single matching file, and only then actually imports it. So a file with a syntax error does not prevent other components from being listed — `components list` just marks it `[invalid]` with the reason attached.
 
-### How short names are resolved
+### Project root
 
-```yaml
-components: ./components     # Override automatic directory discovery
-```
-
-Project component directories resolve names from project declarations, bundled components and installed Python extensions in that order. Set `components: {path: ./components, mode: standalone}` to skip the bundled components. Use the same mode with `components list/check --dir ./components --mode standalone`.
+The recipe looks up components in the project root’s `components/`. Puzuo finds the nearest Git repository or directory with `pyproject.toml`, then tries an ancestor containing `recipes/`. In a flat project, the recipe directory serves as the root. The CLI uses the same rules starting at the working directory. If the project has `components/`, all names are resolved there. A missing name is reported from that directory. If a project has no `components/`, the installed version uses its complete bundled directory. The wheel packages the defaults from the repository root.
 
 ---
 
@@ -227,126 +215,57 @@ The answer-code table defaults to `standard` and must cover every enabled type. 
 
 ## Templates
 
-Select the template with `template: independent` in your model YAML. The bundled Llama layouts use the tokenizer’s chat template. The bundled BERT, Mistral, Phi-3/Phi-4 and Gemma 3 layouts use plain text. The example below shows an independent Qwen prompt.
+Templates use the Jinja variables below. The component header declares the name and may include `syntax: jinja`. Define runtime markers under `prompt` in `model.yaml`, then place them in the template where the model needs them.
+
+```yaml
+template: independent
+prompt:
+  score_anchor: "<|fim_suffix|>"
+  material_separator: "<material_end>"
+  binary_text:
+    "false": "Incorrect"
+    "true": "Correct"
+```
 
 ```jinja
 {# puzuo
 name: independent
-material_separator: "<material_end>"
-score_anchor: "<|fim_suffix|>"
+syntax: jinja
 -#}
-<|im_start|>system
-You are a text decision assistant.<|im_end|>
-<|im_start|>user
-Material:
-{{ material_text }}
-<material_end>
-
-Question:
-{{ question_text }}
-
-Options:
-{{ options_text }}
-<|im_end|>
-<|im_start|>assistant
-{% if question_last %}{{ question.set_score_anchor() }}{% endif %}
+{{ input.material }}
+{{ markers.material_separator }}
+{{ question.text }}
+{% for option in options %}
+{{ option.label }}. {{ option.text }}{{ option.end }}
+{% endfor %}
+{% if question_last %}{{ question.anchor }}{% endif %}
 ```
 
-- The three placeholders fill in the material, question, and lines of options. Write system text, headings, and role tags directly in the file.
-- Write a custom `material_separator` in the prompt and declare the same text in the opening comment. It must appear exactly once and differ from `score_anchor`. It can span multiple tokens. `prefix` and `blocks` split attention after the separator. With `causal`, you can omit the declaration and the separator line.
-- With `question-last`, `score_anchor` must encode to one token and occur exactly once, at the end of the prompt. `puzuo check` reports its position and ID.
-- `options_text` supports candidate readouts. To format options yourself, loop over `options` and mark each candidate with `candidate_end(option.key)`. For another model’s role format, write the tags directly or call `chat()` in your own file to use the tokenizer’s chat format.
+| Variable | Value |
+| --- | --- |
+| `input.material` | Material text used in both layouts |
+| `question.text`, `question.anchor` | Preformatted question text and a placeholder for the scoring token |
+| `options` | Ordered options with `key`, `label`, `text` and `end`. Place `end` after the option text for candidate readout |
+| `questions` | Joint-layout questions. Each has `id`, `text`, `options` and `anchor` |
+| `candidate.text`, `binary_text` | Candidate text and the false/true display strings for pointwise choices |
+| `model_type`, `question_last`, `markers.material_separator` | Backbone type, final-token scoring flag and configured material boundary |
 
-In a joint template header, declare a `score_anchor` that the selected tokenizer encodes as one token. Loop over `questions` and place `{{ q.set_score_anchor() }}` once per question. This marks the scoring position for that question ID. [Joint template example](reference.md#joint-questions)
+Use one scoring placeholder per joint question, or put it at the very end with `question-last`. The tokenizer must encode the score marker as a single token when the readout uses it. Only `prefix` and `blocks` require a material separator rendered exactly once. For other modes and readouts the markers are optional. Keeping the bundled defaults preserves existing prompt text, and setting an unused marker to null suppresses its placeholder. `prompt.chat_system` applies the backbone tokenizer's chat template around the rendered prompt. It accepts text, a model-type mapping, or null. Use `puzuo check` to inspect token positions before training.
 
----
-
-For pointwise views the template receives `candidate.key` and `candidate.description`, with the original instructions in `question.instructions`. Render the candidate using `{% if candidate %}Candidate: {{ candidate.description | describe }}{% endif %}` and localize binary answer descriptions using `option.key` (`true` or `false`). Training and inference use the same template.
+The deployment pack stores this file as `prompt.jinja` and resolves markers and chat settings in `decision_config.json`.
 
 ## Readouts
 
-### Readout interfaces
+Choose a core readout in `model.yaml`.
 
-The framework determines the shape by which method you implement:
-
-| Shape | Method | Output shape |
-| --- | --- | --- |
-| Whole-question readout | `__call__(hidden, mask, lengths, packed)` | `(batch, hidden)` |
-| Per-candidate readout | `read_candidates(hidden, positions)` | `(batch, candidates, hidden)` |
-| Per-question anchor readout | `read_questions(hidden, positions)` | `(questions, hidden)` |
-| Input-aware readout | `pool_from_inputs(hidden, mask, lengths, packed, inputs)` | `(batch, hidden)` |
-
-Parameter meanings:
-
-| Parameter | Content |
+| Name | Features passed to the head |
 | --- | --- |
-| `hidden` | The backbone's last-layer hidden states `(batch, seq, hidden)` |
-| `mask` | Boolean mask of valid tokens `(batch, seq)` |
-| `lengths` | Valid length per question `(batch,)` |
-| `packed` | Packing info for shared-prefix training; `None` when not sharing |
-| `positions` | Candidate token indices `(batch, candidates)`, or one pair of sequence and token indices per question `(questions, 2)` |
-| `inputs` | The full model input dict (`input_ids`, etc.) |
+| `question-mean` | Mean of valid token states for an independent question |
+| `question-last` | State of the final scoring token for an independent question |
+| `candidate-last` | One state at the end of each candidate option |
+| `question-anchor` | One state per question at its anchor in a joint prompt |
 
-Required attributes:
-
-```python
-interface_version = 1
-supports_packed = False  # Must be a bool
-```
-
-Optional attributes:
-
-| Attribute | Purpose |
-| --- | --- |
-| `question_pooling` | `"last"` or `"mean"`; tells `check` whether to print `anchor` or `mean_range` |
-| `configure(options)` | Implement it to accept `readout.options` |
-| `provides` / `requires` | Custom capability declarations |
-
-### Minimal example
-
-```python
-class MeanReadout:
-    interface_version = 1
-    supports_packed = False
-    question_pooling = "mean"
-
-    def __call__(self, hidden, mask, lengths, packed):
-        return hidden.float().masked_fill(~mask.unsqueeze(-1), 0).sum(
-            1
-        ) / lengths.unsqueeze(-1)
-
-
-COMPONENTS = {"question-mean": MeanReadout}
-```
-
-A version with options:
-
-```python
-class WeightedMean:
-    interface_version = 1
-    supports_packed = False
-    question_pooling = "mean"
-
-    def __init__(self):
-        self.tail = 32
-
-    def configure(self, options):
-        tail = options.get("tail", 32)
-        if options.keys() - {"tail"} or type(tail) is not int or tail < 1:
-            raise ValueError("weighted-mean accepts a positive integer tail")
-        self.tail = tail
-
-    def __call__(self, hidden, mask, lengths, packed): ...
-
-
-COMPONENTS = {"weighted-mean": WeightedMean}
-```
-
-`configure` receives a **deep copy** of the options, and the framework `copy`s the component instance before configuring it — so multiple assemblies never contaminate each other.
-
-### What supports_packed means
-
-Setting `True` means your readout correctly handles shared-prefix training: the same material shares one prefix token span across several questions, the `packed` argument carries grouping and offset information, and you must extract each question's features accordingly. The built-in `question-last` and `question-mean` readouts support it. Per-candidate readouts **never** support packed (the framework enforces `supports_packed and not reads_candidates`).
+`question-mean` and `question-last` support shared-prefix training. Add a strategy in [`puzuo/core/readouts.py`](../../puzuo/core/readouts.py), then update the recipe and deployment schemas and the tests for its supported layouts.
 
 ---
 
@@ -436,14 +355,14 @@ The framework copies the embedding rows corresponding to the answer codes into `
 
 ---
 
-## Three ways to extend
+## Define project components
 
 ### 1. A single file in a project component directory
 
 Put a Python file in its category directory and declare its public names in `COMPONENTS`. Put Jinja templates and JSON files in their respective directories and declare `name`.
 
 ```yaml
-# In recipes/example/model.yaml, recipes/example/components is discovered automatically.
+# Select the head in components/heads/example_tanh.py.
 template: independent
 head:
   name: example-tanh
@@ -463,44 +382,7 @@ components/heads/custom/
 
 Select it with `head: my-head`.
 
-### 3. Entry points (installed packages)
-
-For cross-project reuse and version management, make a pip package. There are two entry point groups:
-
-| Group | Component category |
-| --- | --- |
-| `puzuo.heads` | Scoring heads |
-| `puzuo.readouts` | Readouts |
-
-`pyproject.toml`:
-
-```toml
-[project]
-name = "my-puzuo-components"
-version = "0.1.0"
-dependencies = ["puzuo"]
-
-[project.entry-points."puzuo.heads"]
-my-head = "my_puzuo_components.heads:MyHead"
-
-[project.entry-points."puzuo.readouts"]
-my-readout = "my_puzuo_components.readouts:MyReadout"
-```
-
-After installing, reference it:
-
-```yaml
-head: my-head
-```
-
-Rules:
-
-- The class an entry point refers to is **instantiated** (`load()()`), so it needs a no-argument constructor
-- The instance's `interface_version` must match, otherwise it errors
-- Multiple installed packages with the same entry point name report `multiple installed Puzuo heads extensions are named ...`
-- Templates and answer-code tables are selected by their declared component names
-
-The `extensions` field of `puzuo check` shows where each external component comes from: a local path, or entry point name + package name + version. This information is also recorded in the run fingerprint.
+`puzuo check` reports the selected sources in `component_sources`.
 
 ---
 
@@ -508,14 +390,14 @@ The `extensions` field of `puzuo check` shows where each external component come
 
 ### Why keep your own components
 
-Bundled components ship with Puzuo. Keep custom code in the project directory so it survives package upgrades.
+Every head in the project uses the same registration and interface. Edit `components/heads/linear.py` in place to keep selecting it with `head: linear`, or register a new name in the same directory. Commit your project’s components to keep your edits across package upgrades.
 
 ```bash
 puzuo components new head my-head
-puzuo components check --dir ./components
+puzuo components check
 ```
 
-In `recipes/example/model.yaml`, set `components: ../../components` and `head: my-head` to use the generated head. A relative `components` path starts at the recipe directory. Run `puzuo check recipes/example/model.yaml` to verify the selected components and their sources. In your own repository, commit the project component directory with the recipe to share them with your team.
+In `recipes/example/model.yaml`, set `head: my-head` and run `puzuo check recipes/example/model.yaml` to verify the selected components. Commit the root `components/` with the recipe to share it with your team.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="../../.github/assets/puzuo-extension.svg#still">
@@ -524,7 +406,7 @@ In `recipes/example/model.yaml`, set `components: ../../components` and `head: m
 
 ### The components.yaml baseline
 
-For a full managed copy, run `puzuo components init` in the project root before adding local components. It creates the baseline used by the synchronization workflow below. A directory created with `components new` alone is sufficient for local extensions.
+For a full managed copy, run `puzuo components init` in the project root before adding local components. It creates the baseline used by the synchronization workflow below. The first `components new` also initializes the directory when it is absent.
 
 `components.yaml` keys its `components` by `group/name` and records the relative source path for each one. The `files` section records SHA-256 digests for sources and supporting files. Several names can share one source and its supporting files.
 
@@ -532,16 +414,16 @@ For a full managed copy, run `puzuo components init` in the project root before 
 
 ```bash
 # 1. After upgrading puzuo, look at the differences first
-puzuo components status --dir ./components
+puzuo components status
 
 # 2. If there are conflicts, inspect the content
-puzuo components status --diff --dir ./components
+puzuo components status --diff
 
 # 3. Merge (only touches unmodified files)
-puzuo components update --dir ./components
+puzuo components update
 
 # 4. Confirm the components are still valid
-puzuo components check --dir ./components
+puzuo components check
 
 # 5. Confirm your recipes are still compatible
 puzuo check ./recipes/order-review/model.yaml
@@ -556,7 +438,7 @@ After a local move, `status` compares public names and reports `renamed-local` w
 ### Cleaning up files removed upstream
 
 ```bash
-puzuo components update --dir ./components --prune
+puzuo components update --prune
 ```
 
 Pruning removes a local copy only when Puzuo drops the corresponding bundled component and the local file still matches its baseline.
@@ -571,7 +453,6 @@ Artifacts record a separate interface version for each of the five execution sta
 | --- | --- |
 | `backbones` | 1 |
 | `heads` | 1 |
-| `readouts` | 1 |
 | `tasks` | 1 |
 | `templates` | 1 |
 

@@ -119,7 +119,7 @@ training:
 
 - `model.yaml` 里的相对路径，以 **`model.yaml` 所在目录**为基准
 - Jinja 模板正文写在一个文件中。Python 组件包可以用相对导入引用辅助模块，用 `__file__` 定位同包资源。
-- 命令行 `--dir`、`--output` 这类相对路径，以**当前工作目录**为基准
+- 命令行 `--output` 这类相对路径，以**当前工作目录**为基准
 
 ### 产物目录默认在哪
 
@@ -260,12 +260,12 @@ puzuo check recipes/example/model.yaml
 ```
 review  /path/to/Puzuo/recipes/example/model.yaml
 output             /path/to/Puzuo/outputs/review
-components         /path/to/Puzuo/recipes/example/components
+components         /path/to/Puzuo/components
 backbone  /path/to/Puzuo/weights/Qwen3-0.6B  (qwen3)
 attention causal
 tasks     noul, choice, score
 ...
-readouts/question-mean        bundled (default)
+readouts/question-mean        core (default)
 heads/linear                   bundled (default)
 ...
 Sample 1, question needs_review (60 tokens)
@@ -314,7 +314,7 @@ puzuo evaluate outputs/review/v1 --output outputs/review/v1/reports/validation.j
 puzuo export outputs/review/v1
 ```
 
-使用训练后的评分头与主干，LoRA 训练会同时合并适配器。产物写入 `outputs/review/v1/export/`。设 `training.export_on_finish: true` 可以在训练后自动合并。导出包含分词器、决策头、推理配置，以及所需的项目组件文件。
+使用训练后的评分头与主干，LoRA 训练会同时合并适配器。产物写入 `outputs/review/v1/export/`。设 `training.export_on_finish: true` 可以在训练后自动合并。导出包含分词器、评分头、独立模板和推理配置。溯源记录保存在旁边的目录。[导出结构](artifacts.md#合并与部署)
 
 有校准分片时，导出会为所选检查点拟合温度。要复用第 3 步报告的温度，可在导出命令后加上 `--evaluation outputs/review/v1/reports/validation.json`。报告须使用同一检查点、部署策略和校准集。用 `--uncalibrated` 可以指定单位温度，用 `--sample recipes/example/request.json` 可以在产物发布前试跑一次预测。
 
@@ -370,7 +370,7 @@ puzuo infer --model outputs/review/v1/export \
 | `data.duplicate_split` | 两个分片指向同一文件或内容相同 | 换成真正独立的数据 |
 | `training.eval_steps requires data.validation` | 开了训练中验证但没配验证集 | 配 `data.validation` 或关掉 `eval_steps` |
 | `candidate scoring requires a fast tokenizer` | 分词器不是 fast 版 | 换带 `tokenizer.json` 的权重 |
-| `render options_text or mark each candidate with candidate_end(option.key)` | 自写候选模板漏了锚点 | 每个候选末尾调一次 `candidate_end` |
+| `render option.end after each candidate's text` | 自写候选模板漏了锚点 | 在每个候选文本末尾渲染一次 `option.end` |
 | `resume definition differs in: ...` | 续训时权重/数据/组件/训练设置变了 | 按提示开新版本，不要强行续训 |
 | `base weights differ from the run definition` | 权重文件被改过或换了路径 | 用 `--base` 指到新位置，或 `--verify-weights` 重核 |
 

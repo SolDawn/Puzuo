@@ -15,8 +15,14 @@ import yaml
 
 from .. import __version__
 from ..cache import cache_root, cache_session
-from ..core.catalog import save_components, snapshot_components
+from ..core.catalog import (
+    BUNDLED_COMPONENTS,
+    registered_code,
+    save_components,
+    snapshot_components,
+)
 from ..core.extensions import verify_dependencies
+from ..core.readouts import without_legacy_readout
 from ..formats import DEFINITION_FORMAT, RUN_FILE
 from ..recipe.assembly import encode_spec
 from ..recipe.configuration import DATA_SPLITS, definition as load_yaml, file_sha256
@@ -151,6 +157,7 @@ def create_run(model, base, prepared, *, training, resume=None, resume_controls=
         },
         "data": prepared.data_files,
         "prepared": prepared.options,
+        "snapshot_prepared": model.experiment.snapshot_prepared,
         "prepared_header": prepared.header,
         "preparation": prepared.specification,
         "prepared_sha256": prepared.header["spec_sha256"],
@@ -208,19 +215,24 @@ def write_run(output, identity, component_code, views):
         pending = Path(directory) / "run"
         pending.mkdir()
         save_components(pending / "components", component_code)
-        prepared = pending / "prepared"
-        prepared.mkdir()
-        for view, source in views.items():
-            dest = prepared / f"{view}.jsonl"
-            try:
-                os.link(source, dest)
-            except OSError as exc:
-                if exc.errno not in (EXDEV, EPERM, EACCES, EMLINK, EOPNOTSUPP):
-                    raise
-                copyfile(source, dest)
+        (pending / "logs").mkdir()
+        if identity.get("snapshot_prepared", False):
+            save_prepared_views(pending / "prepared", views)
         root = publish_run(pending, output, identity)
     print(f"Run directory: {root}", flush=True)
     return root
+
+
+def save_prepared_views(directory, views):
+    directory.mkdir()
+    for view, source in views.items():
+        dest = directory / f"{view}.jsonl"
+        try:
+            os.link(source, dest)
+        except OSError as exc:
+            if exc.errno not in (EXDEV, EPERM, EACCES, EMLINK, EOPNOTSUPP):
+                raise
+            copyfile(source, dest)
 
 
 def read_definition(run):
@@ -238,7 +250,26 @@ def run_components(run, definition):
             f"{run / RUN_FILE}: decision configuration differs from the saved fingerprint"
         )
     verify_dependencies(registered_dependencies(definition))
-    return snapshot_components(run / "components", spec["component_code"])
+    manifest = spec["component_code"]
+    bundled = set(definition.get("bundled_components", ()))
+    if not bundled <= manifest.keys():
+        raise ValueError(f"{run}: unknown bundled components in the run definition")
+    manifest = without_legacy_readout(manifest, spec["readout"])
+    bundled &= manifest.keys()
+    code = snapshot_components(
+        run / "components",
+        {key: item for key, item in manifest.items() if key not in bundled},
+    )
+    for key in bundled:
+        group, name = key.split("/", 1)
+        installed = registered_code(BUNDLED_COMPONENTS, group, name)
+        if installed is None or installed.manifest() != manifest[key]:
+            raise ValueError(
+                f"{run}: installed {key} differs from the saved run; "
+                "restore the original Puzuo environment"
+            )
+        code[group, name] = installed
+    return code
 
 
 def registered_dependencies(definition):
@@ -249,11 +280,36 @@ def registered_dependencies(definition):
     }
 
 
-def saved_view(run, definition, view):
+def prepared_view_path(run, definition, view):
+    if definition.get("snapshot_prepared", False):
+        return run / "prepared" / f"{view}.jsonl"
+    from ..data.splits import prepared_cache_path
+
+    split = "train" if view == "train-evaluation" else view
+    return prepared_cache_path(
+        definition["prepared_header"],
+        definition["prepared"][view],
+        definition["data"][split]["sha256"],
+    )
+
+
+def saved_view(run, definition, view, *, base=None):
     split = "train" if view == "train-evaluation" else view
     if split not in DATA_SPLITS or view not in definition["prepared"]:
         raise ValueError(f"{run}: no {view} prepared view was configured")
-    path = run / "prepared" / f"{view}.jsonl"
+    if not definition.get("snapshot_prepared", False):
+        from ..data.splits import prepare_run_data
+
+        data = definition["data"][split]
+        return prepare_run_data(
+            run,
+            definition,
+            Path(data["source"]),
+            data["sha256"],
+            definition["prepared"][view],
+            base,
+        )
+    path = prepared_view_path(run, definition, view)
     preparation = {
         **definition["prepared"][view],
         "source_sha256": definition["data"][split]["sha256"],
@@ -267,12 +323,12 @@ def saved_view(run, definition, view):
     return path
 
 
-def run_split(run, definition, split, *, evaluation=False):
+def run_split(run, definition, split, *, evaluation=False, base=None):
     if split not in definition["data"]:
         raise ValueError(f"{run}: no {split} split was configured")
     if evaluation and split == "train" and "train-evaluation" in definition["prepared"]:
-        return saved_view(run, definition, "train-evaluation")
-    return saved_view(run, definition, split)
+        return saved_view(run, definition, "train-evaluation", base=base)
+    return saved_view(run, definition, split, base=base)
 
 
 @cache_session()

@@ -47,12 +47,11 @@ jobs:
           expected = {
               "data/example/train.jsonl",
               "data/example/validation.jsonl",
-              "recipes/example/components/heads/example_tanh.py",
               "recipes/example/model.yaml",
               "recipes/example/request.json",
           }
           actual = {path for path in files if path.startswith(("data/", "recipes/"))}
-          if missing := expected - actual:
+          if missing := (expected | {"components/heads/example_tanh.py"}) - files:
               raise SystemExit(f"Missing walkthrough files: {sorted(missing)}")
           if unexpected := actual - expected:
               raise SystemExit(f"Found {len(unexpected)} unexpected data or recipe files")

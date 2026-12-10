@@ -1,7 +1,6 @@
 """Smoke checks for the package CLI and pointwise decisions."""
 
 from contextlib import redirect_stderr, redirect_stdout
-from importlib.metadata import EntryPoint
 from importlib.resources import files
 from io import StringIO
 import json
@@ -17,7 +16,6 @@ import puzuo
 from puzuo.cli import main
 from puzuo.recipe.model_directory import load_model
 from puzuo.core.pointwise import expand_pointwise, restore_choices
-from puzuo.components.readouts.question_mean import MeanReadout
 
 
 class PublicInterfaceTests(unittest.TestCase):
@@ -157,68 +155,72 @@ class PublicInterfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate key 'head'"):
                 definition(yaml_file)
 
-    def test_extensions_load_from_entry_points(self):
-        from transformers import OPTConfig
+    def test_recipes_and_component_listing_ignore_installed_entry_points(self):
+        from puzuo.core.readouts import READOUTS, resolve_readout
 
-        from puzuo.core.backbones import resolve_backbone
-        from puzuo.core.extensions import load_extension
-        from puzuo.core.readouts import resolve_readout
-
-        entries = [
-            EntryPoint("opt", "uninstalled:Backbone", "puzuo.backbones"),
-            EntryPoint("custom-mean", f"{__name__}:MeanReadout", "puzuo.readouts"),
-        ]
-        load_extension.cache_clear()
-        self.addCleanup(load_extension.cache_clear)
-        with TemporaryDirectory() as path:
-            OPTConfig().save_pretrained(path)
-            with patch(
+        with (
+            TemporaryDirectory() as directory,
+            patch(
                 "puzuo.core.extensions.entry_points",
-                side_effect=lambda **query: [
-                    item for item in entries if item.matches(**query)
-                ],
-            ):
-                with self.assertRaisesRegex(
-                    ValueError, "unsupported backbone model_type 'opt'"
-                ):
-                    resolve_backbone(path, "causal")
-                self.assertIsInstance(resolve_readout("custom-mean"), MeanReadout)
-                with redirect_stdout(StringIO()) as listing:
-                    main(["components", "list", "--kind", "readouts", "--json"])
-                sources = {
-                    row["name"]: row["source"] for row in json.loads(listing.getvalue())
-                }
-                self.assertEqual(sources["custom-mean"], "installed")
-                with redirect_stdout(StringIO()) as check:
-                    main(["components", "check", "--json"])
-                self.assertTrue(json.loads(check.getvalue())["ok"])
-                recipe = Path(path) / "recipe"
-                recipe.mkdir()
-                with (recipe / "model.yaml").open("a") as stream:
-                    stream.write("readout: custom-mean\n")
-                compiled = load_model(recipe, require_train=False)
-                self.assertEqual(
-                    compiled.experiment.components["readout"]["type"], "custom-mean"
-                )
+                side_effect=AssertionError(
+                    "project discovery queried installed extensions"
+                ),
+            ),
+        ):
+            root = Path(directory)
+            from puzuo.core.catalog import BUNDLED_COMPONENTS
+            from puzuo.core.component_manifest import init_components
 
-                self.assertIsInstance(
-                    resolve_readout("custom-mean", shared_prefix_training=True),
-                    MeanReadout,
-                )
+            init_components(root / "components", BUNDLED_COMPONENTS)
+            (root / "components/readouts").mkdir()
+            (root / "components/readouts/shadow.py").write_text(
+                'COMPONENTS = {"question-mean": object, "custom-mean": object}\n'
+                'raise RuntimeError("should not load")\n'
+            )
+            model = root / "model.yaml"
+            for config, match in (
+                ("readout: custom-mean", "unknown Puzuo readout"),
+                ("head: external", "heads/external was not found"),
+            ):
+                model.write_text(config)
+                with self.assertRaisesRegex(ValueError, match):
+                    load_model(model, require_train=False)
+            model.write_text("readout: question-mean")
+            selected = load_model(model, require_train=False)
+            self.assertEqual(
+                selected.experiment.components["readout"]["type"], "question-mean"
+            )
+            self.assertIs(
+                type(resolve_readout("question-mean")), READOUTS["question-mean"]
+            )
+            with (
+                redirect_stdout(StringIO()) as listing,
+                patch.object(Path, "cwd", return_value=root),
+            ):
+                main(["components", "list", "--kind", "readouts", "--json"])
+            self.assertEqual(
+                {row["name"]: row["source"] for row in json.loads(listing.getvalue())},
+                dict.fromkeys(READOUTS, "core"),
+            )
 
     def test_template_and_schema_packaged(self):
-        templates = files("puzuo").joinpath("components", "templates")
+        from puzuo.core.catalog import BUNDLED_COMPONENTS
+        from puzuo.core.component_manifest import DEFAULT_COMPONENT_FILES
+
         self.assertEqual(
-            {p.name for p in templates.joinpath("independent").iterdir()},
-            {"independent.jinja"},
+            {path for path in DEFAULT_COMPONENT_FILES if path.startswith("templates/")},
+            {"templates/independent/independent.jinja", "templates/joint/joint.jinja"},
         )
-        self.assertEqual(
-            {p.name for p in templates.joinpath("joint").iterdir()}, {"joint.jinja"}
-        )
-        with redirect_stdout(StringIO()) as output:
+        for path in DEFAULT_COMPONENT_FILES:
+            self.assertTrue((BUNDLED_COMPONENTS / path).is_file(), path)
+        with (
+            TemporaryDirectory() as directory,
+            redirect_stdout(StringIO()) as output,
+            patch.object(Path, "cwd", return_value=Path(directory)),
+        ):
             main(["components", "list", "--kind", "templates"])
         names = {line.split()[1] for line in output.getvalue().splitlines()[1:]}
-        self.assertEqual(names, {"independent", "joint"})
+        self.assertTrue({"independent", "joint"} <= names)
         schema = json.loads(
             files("puzuo.schemas")
             .joinpath("training.schema.json")
@@ -244,7 +246,8 @@ class PublicInterfaceTests(unittest.TestCase):
             TRAINING_DEFAULTS.keys() | OPTIONAL_TRAINING,
         )
         self.assertCountEqual(
-            recipe["data"]["properties"], DATA_DEFAULTS.keys() | set(DATA_SPLITS)
+            recipe["data"]["properties"],
+            DATA_DEFAULTS.keys() | set(DATA_SPLITS) | {"snapshot_prepared"},
         )
         self.assertCountEqual(recipe["types"]["items"]["enum"], CORE_TASKS)
         self.assertCountEqual(
@@ -407,6 +410,7 @@ class PublicInterfaceTests(unittest.TestCase):
             component_names,
             component_entries,
         )
+        from puzuo.core.component_manifest import DEFAULT_COMPONENT_FILES
 
         report = run_matrix()
         self.assertTrue(
@@ -419,14 +423,16 @@ class PublicInterfaceTests(unittest.TestCase):
             len(component_names(path)) if group in PYTHON_GROUPS else 1
             for group in SUFFIXES
             for path in component_entries(BUNDLED_COMPONENTS, group)
+            if path.relative_to(BUNDLED_COMPONENTS).as_posix()
+            in DEFAULT_COMPONENT_FILES
         )
         self.assertEqual(len(names), declared)
         self.assertTrue(all(cases[name]["passed"] for name in names))
         for name in (
             "components-template-independent",
             "components-head-candidate-linear",
-            "components-readout-candidate-last",
-            "components-readout-question-last",
+            "core-readout-candidate-last",
+            "core-readout-question-last",
             "qwen35-causal",
         ):
             self.assertTrue(cases[name]["passed"])
@@ -444,7 +450,7 @@ class PublicInterfaceTests(unittest.TestCase):
         for name in (
             "candidate-shared-linear",
             "candidate-position-linear",
-            "extension-candidate",
+            "project-candidate-head",
         ):
             self.assertEqual(cases[name]["conflicts"], [])
         self.assertEqual(
@@ -456,7 +462,7 @@ class PublicInterfaceTests(unittest.TestCase):
             [item["changes"] for item in cases["candidate-prefix"]["alternatives"]],
         )
         self.assertEqual(
-            cases["extension-candidate-needs-backbone"]["conflicts"][0]["missing"],
+            cases["project-candidate-head-needs-backbone"]["conflicts"][0]["missing"],
             ["backbone.packed"],
         )
 
@@ -516,19 +522,11 @@ class PublicInterfaceTests(unittest.TestCase):
                 "independent",
             )
             component_dir = root / "components"
-            main(["components", "init", "--dir", str(component_dir)])
-            main(
-                [
-                    "components",
-                    "new",
-                    "template",
-                    "new-prompt",
-                    "--dir",
-                    str(component_dir),
-                ]
-            )
+            with patch.object(Path, "cwd", return_value=root):
+                main(["components", "init"])
+                main(["components", "new", "template", "new-prompt"])
             template = component_dir / "templates/independent/new-prompt.jinja"
-            self.assertIn("{{ material_text }}", template.read_text())
+            self.assertIn("{{ input.material }}", template.read_text())
 
     def test_deployment_commands_are_not_registered(self):
         for command in ("init", "serve", "predict", "verify"):
@@ -542,7 +540,7 @@ class PublicInterfaceTests(unittest.TestCase):
             root = Path(directory)
             model = root / "study"
             model.mkdir()
-            (model / "prompt.jinja").write_text("{{ state }}")
+            (model / "prompt.jinja").write_text("{{ input.material }}")
             config = model / "model.yaml"
             base = "backbone: {path: ../weights/local}\ndata: {train: data.jsonl}\n"
             config.write_text(base + "training: {shared_prefix_training: true}\n")
