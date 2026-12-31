@@ -3,12 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SolDawn/Puzuo/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SolDawn/Puzuo/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=0f172a&color=2ea043"></a>
-  <a href="https://pypi.org/project/puzuo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/puzuo?style=for-the-badge&label=PyPI&labelColor=0f172a&color=3e78fa"></a>
-  <a href="pyproject.toml"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3e78fa?style=for-the-badge&labelColor=0f172a&logo=python&logoColor=white"></a>
-  <a href="LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-3e78fa?style=for-the-badge&labelColor=0f172a"></a>
-  <a href="https://puzuo.github.io/"><img alt="Documentation" src="https://img.shields.io/badge/Docs-EN%20%7C%20%E4%B8%AD%E6%96%87-3e78fa?style=for-the-badge&labelColor=0f172a"></a>
-  <a href="https://pypi.org/project/puzuo/"><img alt="PyPI downloads per month" src="https://img.shields.io/pypi/dm/puzuo?style=for-the-badge&label=Downloads&labelColor=0f172a&color=3e78fa"></a>
+  <a href="https://github.com/SolDawn/Puzuo/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SolDawn/Puzuo/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white"></a>
+  <a href="https://pypi.org/project/puzuo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/puzuo?style=flat-square&label=PyPI&color=2563eb&logo=pypi&logoColor=white"></a>
+  <a href="pyproject.toml"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-2563eb?style=flat-square&logo=python&logoColor=white"></a>
+  <a href="LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/License-Apache--2.0-2563eb?style=flat-square"></a>
 </p>
 
 <p align="center">
