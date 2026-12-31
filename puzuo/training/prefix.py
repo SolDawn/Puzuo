@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import torch
@@ -43,6 +44,39 @@ def pack_groups(rows, attention, max_tokens):
         yield prefix, current, tokens
 
 
+def visibility_mask(positions, branches, attention):
+    if (
+        positions.is_cuda
+        and torch.version.cuda
+        and positions.numel() * positions.size(1) >= 2**20
+        and torch.cuda.get_device_capability(positions.device)[0] >= 8
+    ):
+        try:
+            from .visibility import fused_mask
+        except ImportError:
+            pass
+        else:
+            return fused_mask(positions, branches, attention)
+    keys = branches[:, None, :]
+    queries = branches[:, :, None]
+    material_keys = keys == -1
+    # Keep only one persistent quadratic buffer. Blocks do not need a triangle.
+    allowed = keys == queries
+    if attention == "blocks":
+        allowed.logical_or_(material_keys)
+    else:
+        if attention == "causal":
+            allowed.logical_or_(material_keys)
+        allowed.logical_and_(positions[:, None, :] <= positions[:, :, None])
+        if attention == "prefix":
+            allowed.logical_or_(material_keys)
+    # Give unused padded query rows a valid key. No valid token can read padding.
+    allowed = torch.where(
+        queries == -2, (keys != -2) & (positions[:, None, :] == 0), allowed
+    )
+    return allowed
+
+
 @dataclass
 class PackedInputs:
     ids: torch.Tensor
@@ -57,21 +91,7 @@ class PackedInputs:
 
     def forward_args(self, device, attention):
         positions, branches = self.positions.to(device), self.branches.to(device)
-        keys = branches[:, None, :]
-        queries = branches[:, :, None]
-        material_keys = keys == -1
-        left = positions[:, None, :] <= positions[:, :, None]
-        question_keys = (keys >= 0) & (keys == queries)
-        if attention == "causal":
-            allowed = (material_keys | question_keys) & left
-        else:
-            if attention == "prefix":
-                question_keys = question_keys & left
-            allowed = material_keys | question_keys
-        # Give unused padded query rows a valid key. No valid token can read padding.
-        allowed = torch.where(
-            queries == -2, (keys != -2) & (positions[:, None, :] == 0), allowed
-        )
+        allowed = visibility_mask(positions, branches, attention)
         return {
             "input_ids": self.ids.to(device),
             "position_ids": positions,
@@ -103,7 +123,60 @@ def reduces_dense_work(streams, packed_width, questions, separate_width):
     )
 
 
+def dense_groups(groups, separate_shape, allow_split):
+    """Try smaller branches when concatenation would increase dense attention work."""
+    # Sampling can place two streams from one material in the same batch.
+    # Recombining them can turn a useful plan into an unnecessarily long sequence.
+    while True:
+        width = max(length for _, _, length in groups)
+        if reduces_dense_work(len(groups), width, *separate_shape):
+            return groups
+        if not allow_split:
+            return None
+        if any(length == width and len(g) == 1 for _, g, length in groups):
+            return None  # Splitting cannot shorten an equally long single question.
+        parts = []
+        for prefix, group, length in groups:
+            if length != width:
+                parts.append((prefix, group, length))
+                continue
+            # Choose a cut near half the tail tokens; never reorder questions.
+            left = prefix
+            best = length + 1
+            for i, (_, row) in enumerate(group[:-1], 1):
+                left += len(row["input_ids"]) - prefix
+                right = length + prefix - left
+                if max(left, right) < best:
+                    best, cut, sizes = max(left, right), i, (left, right)
+            parts.extend(
+                ((prefix, group[:cut], sizes[0]), (prefix, group[cut:], sizes[1]))
+            )
+        if len(parts) >= separate_shape[0]:
+            return None
+        groups = parts
+
+
 def pack_inputs(
+    rows, pad_token_id, attention, max_tokens, *, allow_split=True, **limits
+):
+    from ..core.catalog import plugin
+
+    packer, options = plugin("packers", "shared-prefix")
+    packed = packer.pack(
+        partial(build_packed, allow_split=allow_split),
+        rows,
+        pad_token_id,
+        attention,
+        max_tokens,
+        options,
+        **limits,
+    )
+    if packed is not None and not isinstance(packed, PackedInputs):
+        raise ValueError("packer.pack must return PackedInputs or None")
+    return packed
+
+
+def build_packed(
     rows,
     pad_token_id,
     attention,
@@ -111,16 +184,18 @@ def pack_inputs(
     *,
     separate_shape=None,
     dense_attention=True,
+    allow_split=True,
 ):
     groups = list(pack_groups(rows, attention, max_tokens))
-    width = max(tokens for _, _, tokens in groups)
     if separate_shape is not None:
         if not any(prefix and len(group) > 1 for prefix, group, _ in groups):
             return None
         if dense_attention:
             # Dense masks scale with batch * width², projections with batch * width.
-            if not reduces_dense_work(len(groups), width, *separate_shape):
+            groups = dense_groups(groups, separate_shape, allow_split)
+            if groups is None:
                 return None
+    width = max(tokens for _, _, tokens in groups)
     streams: list[torch.Tensor] = []
     positions: list[torch.Tensor] = []
     branches: list[torch.Tensor] = []

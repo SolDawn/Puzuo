@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: gqa-encoder
+tuner: frozen
+network:
+  inputs:
+    - {id: text, source: prompt, encoder: embedding}
+  nodes:
+    - {id: tokens, from: text, block: {name: project, width: 64}}
+    - id: context
+      from: tokens
+      block: {name: gqa-block, heads: 4, kv_heads: 2, rope: true, hidden: 128}
+      repeat: 3
+    - {id: result, from: context, block: pool}
+  output: result
+readout: question-mean
+head: {name: mlp, hidden_size: 32}
+training:
+  batch_size: 2
+  gradient_accumulation: 1

@@ -1,5 +1,7 @@
 """Create versioned snapshots and resolve the inputs saved with each run."""
 
+from datetime import datetime, timezone
+import socket
 from errno import EACCES, EEXIST, EMLINK, ENOTEMPTY, EOPNOTSUPP, EPERM, EXDEV
 import hashlib
 import json
@@ -11,8 +13,6 @@ from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-import yaml
-
 from .. import __version__
 from ..cache import cache_root, cache_session
 from ..core.catalog import (
@@ -22,9 +22,9 @@ from ..core.catalog import (
     snapshot_components,
 )
 from ..core.extensions import verify_dependencies
-from ..core.readouts import without_legacy_readout
 from ..formats import DEFINITION_FORMAT, RUN_FILE
 from ..recipe.assembly import encode_spec
+from ..recipe.formatting import recipe_yaml
 from ..recipe.configuration import DATA_SPLITS, definition as load_yaml, file_sha256
 from ..recipe.fingerprints import extensions, package_digest, training_runtime, versions
 
@@ -119,8 +119,14 @@ def publish_run(pending, output, identity):
     while True:
         root = output / f"v{number}"
         (pending / RUN_FILE).write_text(
-            yaml.safe_dump(
-                {**identity, "version": number}, allow_unicode=True, sort_keys=False
+            recipe_yaml(
+                {
+                    **identity,
+                    "version": number,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "owner": {"pid": os.getpid(), "host": socket.gethostname()},
+                    "job_id": os.getenv("PUZUO_JOB_ID"),
+                },
             ),
             encoding="utf-8",
         )
@@ -168,6 +174,10 @@ def create_run(model, base, prepared, *, training, resume=None, resume_controls=
         "components": str(model.component_dir),
         "data_options": plan.data,
     }
+    from ..core.ensemble import identities
+
+    if extra := identities(plan.spec):
+        identity["auxiliary_weights"] = extra
     if resume is not None:
         parent = resume.resolve().parent.parent
         saved = read_definition(parent)
@@ -179,6 +189,8 @@ def create_run(model, base, prepared, *, training, resume=None, resume_controls=
             "extensions",
         )
         changes = [key for key in fixed if saved[key] != identity[key]]
+        if identity.get("auxiliary_weights") != saved.get("auxiliary_weights"):
+            changes.append("auxiliary_weights")
         if {k: v["sha256"] for k, v in saved["data"].items()} != {
             k: v["sha256"] for k, v in identity["data"].items()
         }:
@@ -210,6 +222,12 @@ def create_run(model, base, prepared, *, training, resume=None, resume_controls=
 
 
 def write_run(output, identity, component_code, views):
+    identity.pop("launch_id", None)
+    if (
+        os.getenv("TORCHELASTIC_RUN_ID")
+        and int(os.getenv("TORCHELASTIC_MAX_RESTARTS", "0")) > 0
+    ):
+        identity["launch_id"] = os.environ["TORCHELASTIC_RUN_ID"]
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output, prefix=".run-") as directory:
         pending = Path(directory) / "run"
@@ -219,7 +237,6 @@ def write_run(output, identity, component_code, views):
         if identity.get("snapshot_prepared", False):
             save_prepared_views(pending / "prepared", views)
         root = publish_run(pending, output, identity)
-    print(f"Run directory: {root}", flush=True)
     return root
 
 
@@ -254,7 +271,6 @@ def run_components(run, definition):
     bundled = set(definition.get("bundled_components", ()))
     if not bundled <= manifest.keys():
         raise ValueError(f"{run}: unknown bundled components in the run definition")
-    manifest = without_legacy_readout(manifest, spec["readout"])
     bundled &= manifest.keys()
     code = snapshot_components(
         run / "components",

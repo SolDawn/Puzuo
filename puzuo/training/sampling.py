@@ -11,13 +11,18 @@ class UnbalancedBatches(ValueError):
     """A distributed epoch cannot retain all samples with these batch limits."""
 
 
-def length_batches(indices, lengths, size, limit):
+def length_batches(indices, lengths, size, limit, *, ordered=False):
     batch: list[int] = []
-    for i in sorted(indices, key=lengths.__getitem__):
-        if batch and (len(batch) == size or lengths[i] * (len(batch) + 1) > limit):
+    longest = 0
+    for i in indices if ordered else sorted(indices, key=lengths.__getitem__):
+        if batch and (
+            len(batch) == size or max(longest, lengths[i]) * (len(batch) + 1) > limit
+        ):
             yield batch
             batch = []
+            longest = 0
         batch.append(i)
+        longest = max(longest, lengths[i])
     if batch:
         yield batch
 
@@ -101,36 +106,101 @@ def shared_batches(metadata, lengths, config, rng):
     yield from length_batches(partial, lengths, size, limit)
 
 
+def check_permutation(order, lengths):
+    if sorted(order) != list(range(len(lengths))):
+        raise ValueError("sampler.order must return each row index exactly once")
+
+
+def sampled_batches(rows, units, lengths, config, rng):
+    from ..core.catalog import plugin
+
+    sampler, options = plugin("samplers", "random")
+    ordered = getattr(sampler, "ordered_batches", False)
+    if order_rows := getattr(sampler, "order_rows", None):
+        metadata = (
+            rows.metadata
+            if units is None
+            else [rows.metadata[unit[0]] for unit in units]
+        )
+        order = list(order_rows(metadata, rng, options))
+    else:
+        order = list(sampler.order(lengths, rng, options))
+    check_permutation(order, lengths)
+    batches = []
+    window = config.get(
+        "bucket_window",
+        512 if units is not None and config.get("optimize_for") else 128,
+    )
+    for start in range(0, len(order), window):
+        batches.extend(
+            length_batches(
+                order[start : start + window],
+                lengths,
+                config["batch_size"],
+                config.get("max_batch_tokens", float("inf")),
+                ordered=ordered,
+            )
+        )
+    return ordered, batches
+
+
+def balance_batches(batches, world):
+    needed = (-len(batches)) % world
+    # Split the largest microbatch evenly instead of creating singletons.
+    while needed:
+        index = max(range(len(batches)), key=lambda i: len(batches[i]))
+        batch = batches[index]
+        if len(batch) < 2:
+            break
+        cut = len(batch) // 2
+        batches.insert(index + 1, batch[cut:])
+        del batch[cut:]
+        needed -= 1
+    return needed
+
+
+def assign_rank(batches, work, rank, world, rng):
+    """Keep similar costs in the same step, and balance total work over the epoch."""
+    ranked = sorted(((work(b), b) for b in batches), key=lambda item: item[0])
+    groups = [ranked[i : i + world] for i in range(0, len(ranked), world)]
+    rng.shuffle(groups)
+    totals = [0] * world
+    local = []
+    for group in groups:
+        workers = sorted(range(world), key=totals.__getitem__, reverse=True)
+        for worker, (cost, batch) in zip(workers, group, strict=True):
+            totals[worker] += cost
+            if worker == rank:
+                local.append(batch)
+    return local
+
+
 def training_batches(rows, config, seed, rank, world, *, backend=None, fallback=None):
+    from .streaming import StreamBatches, StreamingRows
+
+    if isinstance(rows, StreamingRows):
+        return StreamBatches(rows, config, seed, rank, world)
+    ordered = False
     rng = random.Random(seed)
     lengths = [row.length for row in rows.metadata]
     units = getattr(rows, "joint_units", None)
     if units is not None:
         lengths = [lengths[unit[0]] for unit in units]
+    scheduling_lengths = lengths
+    if (
+        units is None
+        and config.get("strategy") == "auto"
+        and config.get("choice_consistency_weight")
+    ):
+        # The alternate view stays live alongside the main view during backward.
+        scheduling_lengths = [row.length + row.pair_length for row in rows.metadata]
     if config.get("shared_prefix_training"):
-        batches = list(shared_batches(rows.metadata, lengths, config, rng))
+        resolved = {**config, "attention_backend": backend} if backend else config
+        batches = list(shared_batches(rows.metadata, scheduling_lengths, resolved, rng))
     else:
-        order = list(range(len(lengths)))
-        rng.shuffle(order)
-        batches = []
-        window = 512 if units is not None and config.get("optimize_for") else 128
-        for start in range(0, len(order), window):
-            batches.extend(
-                length_batches(
-                    order[start : start + window],
-                    lengths,
-                    config["batch_size"],
-                    config.get("max_batch_tokens", float("inf")),
-                )
-            )
+        ordered, batches = sampled_batches(rows, units, scheduling_lengths, config, rng)
     if world > 1 and config.get("keep_all_examples"):
-        needed = (-len(batches)) % world
-        for batch in tuple(batches) if needed else ():
-            while needed and len(batch) > 1:
-                batches.append([batch.pop()])
-                needed -= 1
-            if not needed:
-                break
+        needed = balance_batches(batches, world)
         if needed:
             if fallback is not None:
                 return training_batches(
@@ -141,8 +211,11 @@ def training_batches(rows, config, seed, rank, world, *, backend=None, fallback=
             )
     if len(batches) < world:
         raise ValueError("one epoch must provide at least one batch per GPU")
-    rng.shuffle(batches)
-    if world > 1:
+    if ordered:
+        batches = batches[: len(batches) // world * world][rank::world]
+    else:
+        rng.shuffle(batches)
+    if not ordered and world > 1:
         batches = batches[: len(batches) // world * world]
         varlen = backend in VARLEN_BACKENDS
         paired = config.get("choice_consistency_weight") and units is None
@@ -164,10 +237,7 @@ def training_batches(rows, config, seed, rank, world, *, backend=None, fallback=
             )
             return main + attention_work(alternate, varlen)
 
-        batches.sort(key=work)
-        groups = [batches[i : i + world] for i in range(0, len(batches), world)]
-        rng.shuffle(groups)
-        batches = [group[rank] for group in groups]
+        batches = assign_rank(batches, work, rank, world, rng)
     if units is not None:
         return [[q for i in batch for q in units[i]] for batch in batches]
     return batches

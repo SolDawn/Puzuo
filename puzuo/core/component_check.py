@@ -15,6 +15,7 @@ from . import catalog
 from .backbones import BUILTINS
 from .contracts import Component
 from .heads import check_head_factory
+from .kinds import BY_GROUP
 from .readouts import READOUTS
 from .tasks import CORE_TASKS, read_task_labels
 from .templates import (
@@ -51,28 +52,36 @@ def component_capabilities(component_dir, group, name, path):
                 implementations=(component,),
             )
     if group == "templates":
-        body = path.read_text(encoding="utf-8")
-        layout = path.parent.name
-        prompt = recipe_prompt(body, layout, {})
-        settings = prompt["markers"]
-        env = prompt_environment()
-        source = parse_prompt(env, body)
-        env.from_string(source)
-        available = {
-            "template.token_ids",
-            "template.token_offsets",
-            "template.token_labels",
-        }
-        joint = layout == "joint"
-        check_template_anchors(source, joint=joint)
-        if joint:
-            available.add("template.question_positions")
-        if has_candidate_positions(source):
-            available.add("template.candidate_positions")
-        if settings.get("material_separator"):
-            available.add("template.material_boundary")
-        return Component.describe("template", name, provides=available)
-    raise ValueError(f"unknown component group {group!r}")
+        return template_declaration(name, path)[0]
+    from .registry import validate_contract
+
+    component = catalog.instantiate(catalog.python_code(group, path, name=name))
+    validate_contract(group, name, component)
+    return Component.describe(BY_GROUP[group].kind, name, implementations=(component,))
+
+
+def template_declaration(name, path):
+    body = path.read_text(encoding="utf-8")
+    layout = path.parent.name
+    prompt = recipe_prompt(body, layout, {})
+    settings = prompt["markers"]
+    env = prompt_environment()
+    source = parse_prompt(env, body)
+    env.from_string(source)
+    available = {
+        "template.token_ids",
+        "template.token_offsets",
+        "template.token_labels",
+    }
+    joint = layout == "joint"
+    uses_anchor = check_template_anchors(source, joint=joint)
+    if joint:
+        available.add("template.question_positions")
+    if has_candidate_positions(source):
+        available.add("template.candidate_positions")
+    if settings.get("material_separator"):
+        available.add("template.material_boundary")
+    return Component.describe("template", name, provides=available), uses_anchor
 
 
 def check_components(component_dir):

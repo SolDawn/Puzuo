@@ -4,7 +4,18 @@ import math
 
 
 class MLPHead:
+    """Score the whole question with a two-layer neural network."""
+
     interface_version = 1
+    parameters = {
+        "hidden_size": {"type": "integer", "minimum": 1, "default": 256},
+        "dropout": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMaximum": 1,
+            "default": 0.0,
+        },
+    }
 
     def validate(self, options):
         width, dropout = options.get("hidden_size", 256), options.get("dropout", 0.0)
@@ -33,6 +44,8 @@ class MLPHead:
 
 
 class CandidateMLPHead(MLPHead):
+    """Apply the same neural network to each candidate independently."""
+
     candidate_only = True
 
     def output_rows(self, label_count):
@@ -46,6 +59,8 @@ class CandidateMLPHead(MLPHead):
 
 
 class CandidateSetHead(CandidateMLPHead):
+    """Score each candidate using its features and the mean of all valid candidates."""
+
     uses_option_counts = True
 
     def build(self, input_size, output_size, options):

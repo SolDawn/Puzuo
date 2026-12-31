@@ -1,13 +1,14 @@
 """Check a model YAML and preview the exact tokens used for scoring."""
 
 import argparse
-from collections import Counter
 from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import sys
 
-from .core.contracts import Conflict, DiagnosticError, Plan, format_conflicts
+from .cli.diagnostics import print_diagnostics
+from .cli.terminal import fields, heading, location, section, styled, table
+from .core.contracts import Conflict, DiagnosticError, Plan
 from .core.pointwise import deployment_views
 from .data.prepare import parse_row, training_records
 from .data.records import load_record_json, question_context, record_context
@@ -15,78 +16,33 @@ from .data.splits import check_data_files, split_data_options
 from .recipe.assembly import ASSEMBLY_ERRORS, compile_recipe, load_model_inputs
 from .recipe.compatibility import validate_training_views
 from .recipe.configuration import DATA_SPLITS
+from .recipe.execution import execution
 from .recipe.fingerprints import extensions
-from .recipe.model_directory import merge_recipe
 
 
-def preview(config, sample=None, *, scope=None, device=None, split=None, line=None):
-    def replay(changes=None):
-        return check_recipe(
-            config,
-            sample,
-            scope=scope,
-            device=device,
-            split=split,
-            line=line,
-            changes=changes,
-        )
+def preview(
+    config,
+    sample=None,
+    *,
+    scope=None,
+    device=None,
+    split=None,
+    line=None,
+    content=None,
+    settings=None,
+):
+    """Check a saved recipe or prospective YAML bytes at the same destination."""
 
-    report = replay()
-    if report["alternatives"]:
-        verified, skipped = verified_alternatives(report["alternatives"], replay)
-        report["alternatives"] = verified
-        if skipped:
-            report["coverage"]["alternative_verification"] = {
-                "skipped": len(skipped),
-                "reasons": dict(Counter(code for codes in skipped for code in codes)),
-            }
-    return report
-
-
-def verified_alternatives(suggestions, replay):
-    """Only present edits that pass the original check, including its data or sample."""
-    checked = {}
-    verified: list[dict] = []
-    skipped: list[set[str]] = []
-    for suggestion in suggestions:
-        changes = suggestion["changes"]
-        impacts = [suggestion["impact"]]
-        tried = {suggestion["conflict"]}
-        while True:
-            key = json.dumps(changes, sort_keys=True)
-            if key not in checked:
-                checked[key] = replay(changes)
-            result = checked[key]
-            if result["ok"]:
-                if not any(item["changes"] == changes for item in verified):
-                    verified.append(
-                        {**suggestion, "changes": changes, "impact": " ".join(impacts)}
-                    )
-                break
-            followup = next(
-                (
-                    item
-                    for item in result["alternatives"]
-                    if item["conflict"] not in tried
-                    and merge_recipe(changes, item["changes"])
-                    == merge_recipe(item["changes"], changes)
-                ),
-                None,
-            )
-            if followup is None:
-                skipped.append({item["code"] for item in result["conflicts"]})
-                break
-            tried.add(followup["conflict"])
-            impacts.append(followup["impact"])
-            changes = merge_recipe(changes, followup["changes"])
-
-    def edit_count(fragment):
-        return sum(
-            edit_count(value) if isinstance(value, dict) else 1
-            for value in fragment.values()
-        )
-
-    return sorted(verified, key=lambda item: edit_count(item["changes"])), skipped
+    return check_recipe(
+        config,
+        sample,
+        scope=scope,
+        device=device,
+        split=split,
+        line=line,
+        changes=settings,
+        content=content,
+    )
 
 
 def preview_split(experiment, assembly, split, line, coverage):
@@ -94,7 +50,10 @@ def preview_split(experiment, assembly, split, line, coverage):
     if path is None:
         raise ValueError(f"data.{split} is not configured")
     options = split_data_options(
-        assembly.data, assembly.spec["deployment"], training=split == "train"
+        assembly.data,
+        assembly.spec["deployment"],
+        training=split == "train",
+        split=split,
     )
     prompts = {}
 
@@ -111,17 +70,30 @@ def preview_split(experiment, assembly, split, line, coverage):
 
 
 def scan_configured_splits(experiment, assembly, scope, coverage):
+    from .core.catalog import plugins
+
+    checks = [
+        (extension.validate_rows, options)
+        for _, extension, options in plugins("distillers")
+        if hasattr(extension, "validate_rows")
+    ]
     for split, path in experiment.data_files.items():
         if path is None:
             continue
         options = split_data_options(
-            assembly.data, assembly.spec["deployment"], training=split == "train"
+            assembly.data,
+            assembly.spec["deployment"],
+            training=split == "train",
+            split=split,
         )
         count = coverage["splits"][split] = {"records": 0, "views": 0}
         has_pairs = has_ordered = False
         for _, rows, prompts in scan_split(
             path, assembly.template, options, preview=split == "train"
         ):
+            if split == "train":
+                for validate, params in checks:
+                    validate(rows, params)
             count["records"] += 1
             count["views"] += len(rows)
             if prompts:
@@ -136,7 +108,17 @@ def scan_configured_splits(experiment, assembly, scope, coverage):
             validate_training_views(experiment.training, has_pairs, has_ordered)
 
 
-def check_recipe(config, sample, *, scope, device, split, line, changes):
+def check_recipe(
+    config,
+    sample,
+    *,
+    scope,
+    device,
+    split,
+    line,
+    changes,
+    content=None,
+):
     scope = scope or ("sample" if sample is not None or split else "train")
     coverage = {
         "scope": scope,
@@ -149,9 +131,21 @@ def check_recipe(config, sample, *, scope, device, split, line, changes):
         coverage["line"] = line
     try:
         model, base = load_model_inputs(
-            config, require_train=scope in ("data", "train"), changes=changes
+            config,
+            require_train=scope in ("data", "train"),
+            changes=changes,
+            content=content,
         )
         experiment = model.experiment
+        if scope == "train":
+            from .core.catalog import using_components
+            from .recipe.distributed import gpu_indices
+            from .training.planning import check_modes
+
+            devices = model.distributed.get("devices", "auto")
+            world = None if devices == "auto" else len(gpu_indices(devices))
+            with using_components(experiment.component_code):
+                check_modes(experiment.training, world)
         if scope in ("data", "train"):
             check_data_files(experiment)
     except DiagnosticError as exc:
@@ -178,22 +172,26 @@ def check_recipe(config, sample, *, scope, device, split, line, changes):
         assembly = plan.assembly
         try:
             plugins = extensions(assembly, source_paths=True)
-            if split is not None:
-                previews.extend(
-                    preview_split(experiment, assembly, split, line, coverage)
-                )
-            elif scope == "sample":
-                previews.extend(sample_previews(assembly, sample))
-            elif scope in ("data", "train"):
-                previews.extend(
-                    scan_configured_splits(experiment, assembly, scope, coverage)
-                )
+            from .core.catalog import using_components
+
+            with using_components(assembly.component_code):
+                if split is not None:
+                    previews.extend(
+                        preview_split(experiment, assembly, split, line, coverage)
+                    )
+                elif scope == "sample":
+                    previews.extend(sample_previews(assembly, sample))
+                elif scope in ("data", "train"):
+                    previews.extend(
+                        scan_configured_splits(experiment, assembly, scope, coverage)
+                    )
         except DiagnosticError as exc:
             plan = plan.with_conflicts(exc.conflict)
         except ASSEMBLY_ERRORS as exc:
             plan = plan.with_conflicts(Conflict("sample.invalid", "data", str(exc)))
     return {
         **plan.report(),
+        "execution": execution(model, plan.assembly) if plan.ok else None,
         "model": str(model.sources["model"]),
         "name": model.name,
         "coverage": coverage,
@@ -218,8 +216,6 @@ def component_sources(model, paths, plugins, base, plan):
         return {"origin": origin, "path": str(path)}
 
     result = {key: location(Path(item["path"])) for key, item in plugins.items()}
-    readout = model.experiment.components["readout"]["type"]
-    result[f"readouts/{readout}"] = {"origin": "core"}
     fields = {"templates": "template", "labels": "labels"}
     data = plan.resolved.get("data_components", model.experiment.data_components)
     for key in data:
@@ -228,7 +224,8 @@ def component_sources(model, paths, plugins, base, plan):
             result[key] = location(paths[field])
     fields.update({"heads": "head", "readouts": "readout"})
     for name, item in result.items():
-        field = fields[name.split("/", 1)[0]]
+        group = name.split("/", 1)[0]
+        field = fields.get(group, group.rstrip("s"))
         item["selection"] = "explicit" if field in model.explicit_fields else "default"
     return result
 
@@ -295,6 +292,13 @@ def describe_prompt(template, prompt, *, chunk=None):
         "rows": prompt.rows,
         "options": dict(zip(prompt.keys, prompt.descriptions)),
     }
+    if getattr(prompt, "media", None):
+        graph = template.spec["components"]["head"]["graph"]["network"]
+        result["tokens"] += template.media_tokens
+        result["media_tokens"] = template.media_tokens
+        result["network_output"] = graph["output"]
+        result["readout"] = template.readout
+        return result
     if chunk is not None:
         result["chunk"] = chunk
         result["option_labels"] = dict(
@@ -329,7 +333,9 @@ def print_joint_sample(sample_index, previews):
         chunk = item["chunk"]
         if chunk != previous_chunk:
             print(
-                f"\nSample {sample_index}, chunk {chunk + 1} ({item['tokens']} tokens)"
+                section(
+                    f"Sample {sample_index}, chunk {chunk + 1} ({item['tokens']} tokens)"
+                )
             )
             print(item["prompt"])
             previous_chunk = chunk
@@ -345,42 +351,107 @@ def print_joint_sample(sample_index, previews):
             print(f"  {label} → {key} → {description}")
 
 
-def print_preview(report):
-    if "model" not in report:
+def readout_position(item):
+    if "network_output" in item:
+        return f"{item['network_output']} → {item['readout']} · {item['media_tokens']} media tokens"
+    if anchor := item.get("anchor"):
+        return (
+            f"token {anchor['position']} ({anchor['text']!r}, id {anchor['token_id']})"
+        )
+    if interval := item.get("mean_range"):
+        return f"mean [{interval[0]}, {interval[1]})"
+    if candidates := item.get("candidate_positions"):
+        return f"{len(candidates)} candidate positions"
+    return "-"
+
+
+def print_samples(report):
+    if report["coverage"]["scope"] == "train":
+        print(section("Training preview"))
+        table(
+            ["Sample", "Question", "Tokens", "Readout"],
+            [
+                (index, key, item["tokens"], readout_position(item))
+                for index, sample in enumerate(report["samples"], 1)
+                for key, item in sample.items()
+            ],
+            numeric=("Sample", "Tokens"),
+        )
+        print("\n  Use --split train --line N to inspect a full prompt.")
         return
-    resolved = report["resolved"]
-    print(f"{report['name']}  {report['model']}")
-    print(f"{'output':<18} {report['output']}")
-    print(f"{'components':<18} {report['components']}")
-    if resolved.get("profile"):
-        profile = resolved["profile"]
-        print(f"backbone  {resolved['base']}  ({profile['model_type']})")
-        print(f"layout    {resolved['question_layout']}")
-        print(f"attention {resolved['attention']}")
-        print(f"tasks     {', '.join(resolved['tasks'])}")
-    print(f"coverage           {json.dumps(report['coverage'], ensure_ascii=False)}")
-    for name, item in report["component_sources"].items():
-        print(f"{name:<28} {item['origin']} ({item['selection']})")
-    for kind, path in report["data_files"].items():
-        print(f"data.{kind:<13} {path}")
-    for sample_index, previews in enumerate(report["samples"], 1):
-        if resolved["question_layout"] == "joint":
-            print_joint_sample(sample_index, previews)
+    for index, previews in enumerate(report["samples"], 1):
+        if report["resolved"]["question_layout"] == "joint":
+            print_joint_sample(index, previews)
             continue
         for question, item in previews.items():
             print(
-                f"\nSample {sample_index}, question {question} ({item['tokens']} tokens)"
+                section(
+                    f"Sample {index}, question {question} ({item['tokens']} tokens)"
+                )
             )
             print(item["prompt"])
-            for field in (
-                "material_end",
-                "anchor",
-                "candidate_positions",
-                "mean_range",
-                "options",
-            ):
-                if field in item:
-                    print(f"{field:<20} {json.dumps(item[field], ensure_ascii=False)}")
+            print(fields("Readout", readout_position(item)))
+            if "material_end" in item:
+                print(fields("Material end", item["material_end"]))
+            for key, value in item["options"].items():
+                position = item.get("candidate_positions", {}).get(key)
+                print(
+                    fields(
+                        "Option",
+                        key,
+                        json.dumps(value, ensure_ascii=False),
+                        f"token {position}" if position is not None else None,
+                    )
+                )
+
+
+def print_preview(report):
+    coverage = report["coverage"]
+    print(heading("Check", report.get("name")))
+    status = styled("Passed", "1;32") if report["ok"] else styled("Failed", "1;31")
+    print(
+        fields(
+            "Result",
+            status,
+            f"scope {coverage['scope']}",
+            "model shapes verified" if coverage["model_shapes"] else None,
+        )
+    )
+    if "model" not in report:
+        return
+    resolved = report["resolved"]
+    print(fields("Recipe", location(report["model"])))
+    print(fields("Output", location(report["output"])))
+    if profile := resolved.get("profile"):
+        print(fields("Backbone", location(resolved["base"]), profile["model_type"]))
+        print(fields("Layout", resolved["question_layout"], resolved["attention"]))
+        print(fields("Tasks", ", ".join(resolved["tasks"])))
+    if sources := report["component_sources"]:
+        print(section("Components"))
+        table(
+            ["Component", "Origin", "Selection"],
+            [
+                (name, item["origin"], item["selection"])
+                for name, item in sources.items()
+            ],
+        )
+    if splits := coverage["splits"]:
+        print(section("Data"))
+        table(
+            ["Split", "Records", "Views", "Source"],
+            [
+                (
+                    name,
+                    f"{counts['records']:,}",
+                    f"{counts['views']:,}",
+                    location(report["data_files"][name]),
+                )
+                for name, counts in splits.items()
+            ],
+            numeric=("Records", "Views"),
+        )
+    if report["samples"]:
+        print_samples(report)
 
 
 def main(argv=None, *, prog=None):
@@ -396,7 +467,9 @@ def main(argv=None, *, prog=None):
         choices=DATA_SPLITS,
         help="preview one record from a configured split with --line",
     )
-    parser.add_argument("--line", type=int, help="1-based physical JSONL line number")
+    parser.add_argument(
+        "--line", type=int, help="positive source record or line number"
+    )
     parser.add_argument(
         "--scope",
         choices=("recipe", "data", "train"),
@@ -408,7 +481,14 @@ def main(argv=None, *, prog=None):
     parser.add_argument(
         "--json", action="store_true", help="print a machine-readable report"
     )
+    from .recipe.pipeline import overrides
+
+    parser.add_argument("--set", action="append", dest="settings", metavar="KEY=VALUE")
     args = parser.parse_args(argv)
+    try:
+        settings = overrides(args.settings)
+    except ValueError as exc:
+        parser.error(str(exc))
     if (args.split is None) != (args.line is None) or (
         args.line is not None and args.line < 1
     ):
@@ -426,10 +506,12 @@ def main(argv=None, *, prog=None):
             device=args.device,
             split=args.split,
             line=args.line,
+            settings=settings,
         )
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
+    elif report["ok"]:
         print_preview(report)
     if not report["ok"]:
-        parser.exit(2, f"{parser.prog}: error: {format_conflicts(report)}\n")
+        print_diagnostics(report, args.model)
+        parser.exit(2)

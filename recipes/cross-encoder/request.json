@@ -1,0 +1,12 @@
+{
+  "state": {
+    "query": "如何更换绑定手机",
+    "document": "进入账户安全，验证新手机号后保存。"
+  },
+  "questions": {
+    "relevant": {
+      "type": "matching",
+      "criteria": "文档能否解答用户的问题？"
+    }
+  }
+}

@@ -1,25 +1,72 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="257" viewBox="0 0 960 257" xml:lang="en" role="img" aria-labelledby="title desc">
-  <title id="title">One checkpoint for evaluation and export</title>
-  <desc id="desc">Training reads a recipe and labeled data. Evaluation reads the checkpoint for metrics. Export merges the checkpoint for inference.</desc>
-  <style>text { font-family: Inter, "Helvetica Neue", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }</style>
-  <rect width="960" height="257" rx="12" fill="#f7f9f6"/>
-  <text x="40" y="50" font-size="30" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">From training to deployment</text>
-  <path d="M67 134H870" fill="none" stroke="#346a54" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M393 134C440 134 441 206 496 206h104" fill="none" stroke="#346a54" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <text x="50" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">Recipe + data</text>
-  <circle cx="68" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
-  <text x="50" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">YAML + JSONL</text>
-  <text x="360" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="middle" letter-spacing="0">Train</text>
-  <circle cx="360" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
-  <circle cx="360" cy="134" r="4" fill="#346a54" stroke="none" stroke-width="1"/>
-  <text x="360" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">Checkpoint</text>
-  <text x="604" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="middle" letter-spacing="0">Export</text>
-  <circle cx="604" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
-  <text x="604" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">export/</text>
-  <text x="864" y="108" font-size="22" font-weight="500" fill="#192e28" text-anchor="middle" letter-spacing="0">Infer</text>
-  <circle cx="864" cy="134" r="9" fill="#f7f9f6" stroke="#346a54" stroke-width="2.5"/>
-  <text x="864" y="169" font-size="17" font-weight="400" fill="#50665d" text-anchor="middle" letter-spacing="0">JSON answers</text>
-  <circle cx="600" cy="206" r="6" fill="#346a54" stroke="none" stroke-width="1"/>
-  <text x="620" y="212" font-size="20" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">Evaluate</text>
-  <text x="620" y="237" font-size="16" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">Validation metrics</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="284" viewBox="0 0 960 284" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">From training to inference</title>
+  <desc id="desc">Training produces a checkpoint from a recipe and labeled data. Evaluation and export read that checkpoint. Inference uses the exported model.</desc>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #151b27; }
+    .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .muted { fill: #506079; }
+    .blue { fill: #2055d8; }
+    .frame { fill: #f7f9fd; stroke: #dbe3f0; }
+    .panel { fill: #fff; stroke: #cbd7eb; }
+    .focus { fill: #eaf1ff; stroke: #9cb8f9; }
+    .wire, .icon { fill: none; stroke: #7ea2ee; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .icon { stroke: #2860e8; stroke-width: 2.3; }
+    .rule { fill: none; stroke: #dbe3f0; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #eff4ff; }
+      .muted { fill: #b4c2da; }
+      .blue { fill: #91b4ff; }
+      .frame { fill: #101621; stroke: #2d384d; }
+      .panel { fill: #192234; stroke: #364862; }
+      .focus { fill: #162c53; stroke: #4669aa; }
+      .wire { stroke: #668bd4; }
+      .icon { stroke: #92b4ff; }
+      .rule { stroke: #324059; }
+    }
+  </style>
+  <rect class="frame" x="0.5" y="0.5" width="959" height="283" rx="18"/>
+  <text x="32" y="48" font-size="26" font-weight="680" text-anchor="start">From training to inference</text>
+  <text class="mono muted" x="928" y="46" font-size="16" font-weight="450" text-anchor="end">recipes/example/model.yaml</text>
+  <path class="rule" d="M32 70H928"/>
+  <path class="wire" d="M216 177H260M452 177H479Q490 177 490 166V139Q490 128 501 128H508M479 177Q490 177 490 188V215Q490 226 501 226H508M700 128H736"/>
+  <path class="wire" d="M254 172l6 5-6 5"/>
+  <path class="wire" d="M502 123l6 5-6 5"/>
+  <path class="wire" d="M502 221l6 5-6 5"/>
+  <path class="wire" d="M730 123l6 5-6 5"/>
+  <rect class="panel" x="32" y="139" width="184" height="76" rx="11"/>
+  <g transform="translate(52 153) scale(0.9)">
+  <path class="icon" d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4"/>
+  </g>
+  <text x="138" y="171" font-size="18" font-weight="650" text-anchor="middle">Recipe + data</text>
+  <text class="muted" x="124" y="197" font-size="16" font-weight="500" text-anchor="middle">YAML + JSONL</text>
+  <rect class="focus" x="268" y="139" width="184" height="76" rx="11"/>
+  <g transform="translate(323 153) scale(0.9)">
+  <path class="icon" d="M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/>
+  </g>
+  <text x="374" y="171" font-size="18" font-weight="650" text-anchor="middle">Train</text>
+  <text class="muted" x="360" y="197" font-size="16" font-weight="500" text-anchor="middle">Save checkpoint</text>
+  <rect class="panel" x="516" y="90" width="184" height="76" rx="11"/>
+  <g transform="translate(566 104) scale(0.9)">
+  <path class="icon" d="M3 13v7h18v-7M12 15V3M7 8l5-5 5 5"/>
+  </g>
+  <text x="622" y="122" font-size="18" font-weight="650" text-anchor="middle">Export</text>
+  <text class="muted" x="608" y="148" font-size="16" font-weight="500" text-anchor="middle">Model and config</text>
+  <rect class="panel" x="516" y="188" width="184" height="76" rx="11"/>
+  <g transform="translate(555 202) scale(0.9)">
+  <path class="icon" d="M3 3v18h18M8 16v-5M13 16V6M18 16V9"/>
+  </g>
+  <text x="622" y="220" font-size="18" font-weight="650" text-anchor="middle">Evaluate</text>
+  <text class="muted" x="608" y="246" font-size="16" font-weight="500" text-anchor="middle">Validation metrics</text>
+  <rect class="panel" x="744" y="90" width="184" height="76" rx="11"/>
+  <g transform="translate(802 104) scale(0.9)">
+  <path class="icon" d="M4 6l6 6-6 6M12 18h8"/>
+  </g>
+  <text x="850" y="122" font-size="18" font-weight="650" text-anchor="middle">Infer</text>
+  <text class="muted" x="836" y="148" font-size="16" font-weight="500" text-anchor="middle">JSON answers</text>
+  <path class="rule" d="M744 189H928"/>
+  <g transform="translate(779 195) scale(0.88)">
+  <path class="icon" d="M12 2l9 4v6q0 6-9 10-9-4-9-10V6zM8 12l3 3 5-6"/>
+  </g>
+  <text class="mono blue" x="807" y="210" font-size="16" font-weight="600" text-anchor="start">--verify</text>
+  <text class="muted" x="836" y="240" font-size="16" font-weight="500" text-anchor="middle">Optional export check</text>
 </svg>

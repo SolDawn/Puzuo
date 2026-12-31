@@ -1,6 +1,8 @@
 """Resolve backbone profiles and delegate model behavior to adapters."""
 
 import json
+from . import catalog
+from .component_manifest import BUNDLED_BACKBONES
 from pathlib import Path
 
 CAUSAL_VARLEN = "puzuo_causal_varlen"
@@ -12,6 +14,23 @@ _UNSET = object()
 # Decoder families that share the Llama/Qwen projection names.
 ATTENTION_PROJECTIONS = ("q_proj", "k_proj", "v_proj", "o_proj")
 SWIGLU_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+
+
+def local_tokenizer(base):
+    """Resolve local tokenizer metadata without auto-detecting a nonexistent encoder."""
+    from transformers import AutoTokenizer, PreTrainedConfig
+
+    file = Path(base) / "config.json"
+    metadata = json.loads(file.read_bytes()) if file.is_file() else {}
+    adapter = BUILTINS.get(metadata.get("model_type"))
+    options = (
+        {"config": PreTrainedConfig()}
+        if getattr(adapter, "embedding_only", False)
+        else {}
+    )
+    return AutoTokenizer.from_pretrained(
+        base, local_files_only=True, trust_remote_code=False, **options
+    )
 
 
 def lora_config(training, targets):
@@ -112,6 +131,7 @@ class TransformersBackbone:
         attn_implementation,
         *,
         full_precision=False,
+        quantization_config=None,
     ):
         import torch
         from transformers import AutoModel, AutoModelForCausalLM
@@ -120,17 +140,23 @@ class TransformersBackbone:
             torch.float32
             if full_precision
             or getattr(config, "puzuo_backbone_dtype", None) == "float32"
+            else torch.float16
+            if getattr(config, "puzuo_backbone_dtype", None) == "float16"
             else torch.bfloat16
         )
         options = {
             "config": config,
             "local_files_only": True,
+            # Transformers can fetch Hub kernels separately from local weights.
+            "use_kernels": False,
             "trust_remote_code": False,
             "dtype": dtype,
             "attn_implementation": attn_implementation,
             "device_map": {"": str(device)},
             **self.checkpoint_load_options(base, label_ids),
         }
+        if quantization_config is not None:
+            options["quantization_config"] = quantization_config
         if label_ids is None:
             return AutoModel.from_pretrained(base, **options)
         if self.is_encoder:
@@ -179,6 +205,36 @@ class TransformersBackbone:
         )
         return unpack_flash_blocks(self.hidden_states(model, inputs), flat, shape)
 
+    def forward_layers(self, model, batch, layers):
+        """Return Transformer block outputs in recipe order, excluding the embedding."""
+        backend = getattr(model.config, "_attn_implementation", None)
+        flat = None
+        if backend in VARLEN_BACKENDS or backend == FLASH_BLOCKS_BACKEND:
+            from .flash_blocks import flash_blocks_inputs, unpack_flash_blocks
+
+            inputs, flat, shape = flash_blocks_inputs(
+                batch.ids,
+                batch.lengths,
+                batch.prefixes,
+                batch.device,
+                batch.packed,
+                mode=batch.attention,
+            )
+        else:
+            inputs = batch.forward_args
+        kwargs = {} if self.is_encoder else {"use_cache": False}
+        states = model(
+            **inputs, **kwargs, output_hidden_states=True, return_dict=True
+        ).hidden_states
+        if states is None or len(states) != model.config.num_hidden_layers + 1:
+            raise ValueError(
+                "backbone must expose one hidden state per selected Transformer block"
+            )
+        chosen = [states[index + 1] for index in layers]
+        if flat is not None:
+            return [unpack_flash_blocks(value, flat, shape) for value in chosen]
+        return chosen
+
     def setup_attention_backend(self, model_type, attention, backend, device):
         if attention == "blocks" and backend == "flash_attention_2":
             raise ValueError(
@@ -209,6 +265,43 @@ class TransformersBackbone:
                 LoraConfig(r=1, target_modules=targets, bias="none"),
                 low_cpu_mem_usage=True,
             )
+
+
+def cpu_delta_kernels(model, kernels, norm_class):
+    """Optional accelerated delta layers can be chosen even when loading on CPU."""
+    update = getattr(kernels, "torch_causal_conv1d_update", None)
+    decoder = model.get_base_model() if hasattr(model, "peft_config") else model
+    if update is None or getattr(decoder, "_puzuo_cpu_kernels", False):
+        return
+    for layer in decoder.layers:
+        delta = getattr(layer, "linear_attn", None)
+        if delta is None:
+            continue
+        delta.causal_conv1d_fn = None
+        delta.causal_conv1d_update = update
+        delta.chunk_gated_delta_rule = kernels.torch_chunk_gated_delta_rule
+        delta.recurrent_gated_delta_rule = kernels.torch_recurrent_gated_delta_rule
+        if not isinstance(delta.norm, norm_class):
+            norm = norm_class(delta.head_v_dim, eps=delta.layer_norm_epsilon)
+            norm.weight = delta.norm.to(device="cpu").weight
+            delta.norm = norm.train(delta.norm.training)
+    decoder._puzuo_cpu_kernels = True
+
+
+class GatedDeltaBackbone(TransformersBackbone):
+    """Causal decoder combining recurrent delta layers and full attention."""
+
+    attention_layers = frozenset(("full_attention", "linear_attention"))
+
+    def forward_hidden(self, model, batch):
+        if batch.device.type == "cpu":
+            self.use_cpu_kernels(model)
+        return super().forward_hidden(model, batch)
+
+    def forward_layers(self, model, batch, layers):
+        if batch.device.type == "cpu":
+            self.use_cpu_kernels(model)
+        return super().forward_layers(model, batch, layers)
 
 
 class SharedPrefixBackbone(TransformersBackbone):
@@ -249,99 +342,6 @@ class SharedPrefixBackbone(TransformersBackbone):
         return model(input_ids=ids, past_key_values=cache, use_cache=True, **kwargs)
 
 
-class LlamaBackbone(SharedPrefixBackbone):
-    cache_rope_types = ("default", "llama3")
-    pack_cached_tails = True
-    lora_target_modules = ATTENTION_PROJECTIONS
-
-
-class QwenBackbone(SharedPrefixBackbone):
-    lora_target_modules = (*ATTENTION_PROJECTIONS, *SWIGLU_PROJECTIONS)
-
-
-class Qwen2Backbone(QwenBackbone):
-    flash_blocks_types = frozenset({"qwen2"})
-
-    def uses_flash_blocks(self, model_type, attention, backend):
-        return (
-            model_type in self.flash_blocks_types
-            and attention == "blocks"
-            and backend == "flash_attention_2"
-        )
-
-    def check_attention_backend(self, model_type, attention, backend, device):
-        if device is not None and self.uses_flash_blocks(
-            model_type, attention, backend
-        ):
-            from .flash_blocks import require_flash_blocks
-
-            require_flash_blocks(device)
-
-    def setup_attention_backend(self, model_type, attention, backend, device):
-        if self.uses_flash_blocks(model_type, attention, backend):
-            from .flash_blocks import register_flash_blocks
-
-            register_flash_blocks(device)
-            return FLASH_BLOCKS_BACKEND
-        return super().setup_attention_backend(model_type, attention, backend, device)
-
-
-class Qwen35Backbone(QwenBackbone):
-    # Its recurrent layers require separate batch sequences in causal mode.
-    supports_causal_varlen = False
-    attention_layers = frozenset({"full_attention", "linear_attention"})
-    packed_attention_modes = ("prefix", "blocks")
-    lora_target_modules = (
-        "q_proj",
-        "k_proj",
-        "v_proj",
-        "o_proj",
-        "in_proj_qkv",
-        "in_proj_z",
-        "in_proj_a",
-        "in_proj_b",
-        "out_proj",
-        "gate_proj",
-        "up_proj",
-        "down_proj",
-    )
-
-    def config(self, checkpoint):
-        source = super().config(checkpoint)
-        return source.get_text_config()
-
-    def check_runtime(self, attention, device):
-        if attention == "causal" and runtime_device(device).type != "cpu":
-            return
-        from .qwen35 import require_kernels
-
-        require_kernels()
-
-    def cached_forward(self, model, ids, cache=None):
-        if ids.device.type == "cpu":
-            from .qwen35 import use_cpu_kernels
-
-            use_cpu_kernels(model)
-        return super().cached_forward(model, ids, cache)
-
-    def forward_hidden(self, model, batch):
-        if batch.device.type == "cpu":
-            from .qwen35 import use_cpu_kernels
-
-            use_cpu_kernels(model)
-        if batch.attention == "causal":
-            if batch.packed is not None:
-                raise ValueError(
-                    "Qwen3.5 shared-prefix training requires prefix or blocks attention"
-                )
-            return self.hidden_states(model, batch.forward_args)
-        from .qwen35 import hidden_states
-
-        return hidden_states(
-            model, batch.forward_args, batch.padding_mask, batch.packed
-        )
-
-
 class SlidingWindowBackbone(SharedPrefixBackbone):
     """Keep native sliding windows in causal mode; use Puzuo masks in other modes."""
 
@@ -363,73 +363,6 @@ class SlidingWindowBackbone(SharedPrefixBackbone):
         ) and super().supports_joint_prefix_cache(config)
 
 
-class Phi3Backbone(SlidingWindowBackbone):
-    lora_target_modules = ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
-
-
-class Qwen3MoeBackbone(SharedPrefixBackbone):
-    # Transformers implements routed experts as fused parameters.
-    supports_causal_varlen = False
-    lora_target_modules = ATTENTION_PROJECTIONS
-
-
-class Gemma3Backbone(SlidingWindowBackbone):
-    def config(self, checkpoint):
-        return super().config(checkpoint).get_text_config()
-
-    def checkpoint_load_options(self, base, label_ids):
-        metadata = json.loads((Path(base) / "config.json").read_text(encoding="utf-8"))
-        if metadata["model_type"] != "gemma3":
-            return {}
-        # Load just the text weights from the multimodal checkpoint.
-        language_model = r"^(?:model\.)?language_model\."
-        if label_ids is not None:
-            return {"key_mapping": {language_model: ""}}
-        return {"key_mapping": {language_model + r"(?:model\.)?": ""}}
-
-
-class BertBackbone(TransformersBackbone):
-    """Bidirectional encoder with Puzuo's explicit attention masks."""
-
-    is_encoder = True
-    packed_attention_modes = ("prefix", "blocks")
-    attention_modes = (*packed_attention_modes, "bidirectional")
-    lora_target_modules = (
-        "query",
-        "key",
-        "value",
-        "intermediate.dense",
-        "output.dense",
-    )
-
-    def supports_bidirectional_varlen(self, config):
-        return getattr(config, "position_embedding_type", "absolute") == "absolute"
-
-    def checkpoint_load_options(self, base, label_ids):
-        # The decision readout uses token states and never consumes BERT's pooler.
-        return {"add_pooling_layer": False}
-
-    def hidden_states(self, model, inputs):
-        return model(**inputs).last_hidden_state
-
-
-QWEN35_BACKBONE = Qwen35Backbone()
-GEMMA3_BACKBONE = Gemma3Backbone()
-BUILTINS = {
-    "llama": LlamaBackbone(),
-    "qwen2": Qwen2Backbone(),
-    "qwen3": QwenBackbone(),
-    "qwen3_5": QWEN35_BACKBONE,
-    "qwen3_5_text": QWEN35_BACKBONE,
-    "qwen3_moe": Qwen3MoeBackbone(),
-    "mistral": SlidingWindowBackbone(),
-    "phi3": Phi3Backbone(),
-    "gemma3": GEMMA3_BACKBONE,
-    "gemma3_text": GEMMA3_BACKBONE,
-    "bert": BertBackbone(),
-}
-
-
 def supports_flash_blocks(model_type):
     adapter = backbone_adapter(model_type)
     return model_type in getattr(adapter, "flash_blocks_types", ())
@@ -438,6 +371,9 @@ def supports_flash_blocks(model_type):
 def validate_attention_backend(profile, attention, backend, device=None):
     model_type = profile["model_type"]
     adapter = backbone_adapter(model_type)
+    from .attention import check_attention_path
+
+    check_attention_path(adapter, attention, backend)
     if backend in ("eager", "sdpa"):
         return
     from transformers import AttentionInterface
@@ -454,10 +390,14 @@ def validate_attention_backend(profile, attention, backend, device=None):
 
 
 def backbone_adapter(model_type):
+    for code in catalog.selected_codes("backbones"):
+        adapter = catalog.instantiate(code)
+        if model_type in getattr(adapter, "model_types", (code.name,)):
+            return adapter
     if model_type not in BUILTINS:
         raise ValueError(
             f"unsupported backbone model_type {model_type!r}. Supported types: {', '.join(sorted(BUILTINS))}. "
-            "Add framework support in puzuo/core/backbones.py to use a new family."
+            "Add an adapter under components/backbones/ or set backbone.adapter."
         )
     return BUILTINS[model_type]
 
@@ -485,21 +425,10 @@ def resolve_backbone_profile(checkpoint, *, expected_profile=_UNSET, quantizatio
     stored = metadata.get("quantization_config") or getattr(
         config, "quantization_config", None
     )
-    if quantization == "int8":
-        if (
-            not isinstance(stored, dict)
-            or stored.get("quant_method") != "torchao"
-            or stored.get("quant_type", {}).get("default", {}).get("_type")
-            != "Int8WeightOnlyConfig"
-        ):
-            raise ValueError(
-                "INT8 export metadata differs from the backbone quantization configuration"
-            )
-    elif stored or quantization is not None:
-        raise ValueError(
-            "expected an unquantized backbone or a supported INT8 deployment export"
-        )
-    if backbone_adapter(config.model_type) is not adapter:
+    from .quantization import validate_precision
+
+    validate_precision(quantization, metadata, stored)
+    if config.model_type not in getattr(adapter, "model_types", (model_type,)):
         raise ValueError(
             f"{model_type}: incompatible text decoder {config.model_type!r}"
         )
@@ -548,20 +477,32 @@ def load_backbone(
     attention="causal",
     full_precision=False,
     execution_device=None,
+    quantization_config=None,
 ):
     adapter = backbone_adapter(config.model_type)
+    from .attention import check_attention_path
+
+    check_attention_path(adapter, attention, attn_implementation)
     if check_runtime := getattr(adapter, "check_runtime", None):
         check_runtime(attention, execution_device or device)
     attn_implementation = adapter.setup_attention_backend(
         config.model_type, attention, attn_implementation, execution_device or device
     )
-    if (
-        full_precision
-        and getattr(adapter.load, "__func__", None) is TransformersBackbone.load
-    ):
-        return adapter.load(
-            base, device, config, label_ids, attn_implementation, full_precision=True
-        )
+    if full_precision or quantization_config is not None:
+        if getattr(adapter.load, "__func__", None) is TransformersBackbone.load:
+            return adapter.load(
+                base,
+                device,
+                config,
+                label_ids,
+                attn_implementation,
+                full_precision=full_precision,
+                quantization_config=quantization_config,
+            )
+        if quantization_config is not None:
+            raise ValueError(
+                f"{config.model_type} uses a custom loader without 4-bit support"
+            )
     return adapter.load(base, device, config, label_ids, attn_implementation)
 
 
@@ -596,3 +537,22 @@ def serving_backend(profile, attention, device, requested=None):
         raise ValueError(f"{backend} requires a CUDA device")
     validate_attention_backend(profile, attention, backend, device)
     return backend
+
+
+def _bundled_families():
+    families = {}
+    for entry in BUNDLED_BACKBONES:
+        factories = catalog.bundled_factories(
+            "backbones", entry.removesuffix("/__init__.py")
+        )
+        if duplicates := families.keys() & factories.keys():
+            raise ValueError(f"duplicate bundled backbone names: {sorted(duplicates)}")
+        families.update(factories)
+    return families
+
+
+_FAMILIES = _bundled_families()
+_ADAPTERS = {factory: factory() for factory in set(_FAMILIES.values())}
+BUILTINS = {kind: _ADAPTERS[factory] for kind, factory in _FAMILIES.items()}
+QWEN35_BACKBONE = BUILTINS["qwen3_5"]
+LlamaBackbone = _FAMILIES["llama"]

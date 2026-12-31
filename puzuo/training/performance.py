@@ -3,6 +3,8 @@
 import torch
 import torch.distributed as dist
 
+from ..core.tuning import Lifecycle
+from ..core.attention import native_visibility
 from ..core.backbones import (
     BIDIRECTIONAL_VARLEN,
     CAUSAL_VARLEN,
@@ -18,7 +20,32 @@ def training_backend(plan, config, device):
     amp = config["bf16_autocast"]
     if "bf16_autocast" in auto:
         amp = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
+    from ..core.catalog import plugin
+    from ..core.attention import check_attention_path
+    from ..core.backbones import validate_attention_backend
+
+    factory, options = plugin("backends", "transformers")
+    backend = factory.resolve(plan, config, device, amp, automatic_backend, options)
+    if not isinstance(backend, str) or not backend:
+        raise ValueError("backend.resolve must return a kernel name")
+    if backend in VARLEN_BACKENDS:
+        if backend != automatic_backend(plan, config, device, amp):
+            raise ValueError("incompatible automatic variable-length attention backend")
+    else:
+        validate_attention_backend(
+            plan.profile, plan.template.attention, backend, device
+        )
+    check_attention_path(
+        backbone_adapter(plan.profile["model_type"]), plan.template.attention, backend
+    )
+    return backend, amp
+
+
+def automatic_backend(plan, config, device, amp):
+    auto = config.get("automatic_options", ())
     backend = config["attention_backend"]
+    if not native_visibility():
+        return backend
     attention = plan.template.attention
     adapter = backbone_adapter(plan.profile["model_type"])
     candidate = None
@@ -36,7 +63,9 @@ def training_backend(plan, config, device):
         and (
             amp
             or (
-                config["backbone_tuning"] != "full"
+                not getattr(
+                    Lifecycle(config["backbone_tuning"]), "full_precision", False
+                )
                 and getattr(plan.backbone_config, "puzuo_backbone_dtype", None)
                 != "float32"
             )
@@ -57,7 +86,7 @@ def training_backend(plan, config, device):
                 if callable(flash_attn_varlen_func):
                     AttentionInterface.register(candidate, flash_blocks_attention)
                     backend = candidate
-    return backend, amp
+    return backend
 
 
 def automatic_batching(
@@ -92,16 +121,24 @@ def automatic_batching(
         reserve += sum(p.numel() * p.element_size() for p in trainable)
     profile = config["optimize_for"]
     fraction, ceiling = {
+        "quality": (0.18, 4),
+        "stable": (0.1, 2),
         "memory": (0.12, 2),
         "balanced": (0.25, 4),
         "speed": (0.40, 8),
     }[profile]
-    longest = max(row.length for row in rows.metadata)
+    longest = getattr(rows, "longest", None) or max(
+        max(row.length, row.pair_length) for row in rows.metadata
+    )
     attention = 0 if backend in VARLEN_BACKENDS else longest
     bytes_per_token = (
         layers * (hidden * 12 + intermediate * 6 + attention) * (2 if amp else 4)
     )
-    budget = int(max(0, free - reserve) * fraction / bytes_per_token)
+    budget = int(
+        max(0, free * config.get("memory_utilization", 1) - reserve)
+        * fraction
+        / bytes_per_token
+    )
     if world > 1:
         pooled = torch.tensor(budget, device=device, dtype=torch.int64)
         dist.all_reduce(pooled, op=dist.ReduceOp.MIN)
@@ -113,6 +150,16 @@ def automatic_batching(
         "batch_size": capacity,
         "max_batch_tokens": min(budget, config.get("max_batch_tokens", budget)),
     }
+    # Use a larger length-sorting window for uneven data. Respect user windows
+    # and keep the original shuffling for homogeneous or streaming workloads.
+    if (
+        "bucket_window" not in config
+        and hasattr(rows, "metadata")
+        and count > 128
+        and not config.get("shared_prefix_training")
+        and longest >= 2 * (sum(r.length for r in rows.metadata) / len(rows.metadata))
+    ):
+        settings["bucket_window"] = min(512, count)
     if world > 1:
         settings["keep_all_examples"] = True
     if world > 1 or "gradient_accumulation" in automatic:
@@ -147,14 +194,14 @@ class RecomputePolicy:
             not self.active
             or "gradient_checkpointing" not in config.get("automatic_options", ())
             or device.type != "cuda"
-            or config["optimize_for"] == "memory"
+            or config["optimize_for"] in ("memory", "stable")
         ):
             return
         # Account for full-sized optimizer moments, gradients and AdamW temporaries before the first step.
         free, _ = torch.cuda.mem_get_info(device)
         budget = max(
             0,
-            free
+            free * config.get("memory_utilization", 1)
             - 4
             * sum(
                 (p.to_local() if hasattr(p, "to_local") else p).nbytes

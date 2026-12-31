@@ -9,12 +9,13 @@ from stat import S_ISREG
 from tempfile import TemporaryDirectory
 
 from ..cache import cache_root, cache_session
+from ..core.catalog import using_components
 from ..core.contracts import Conflict, DiagnosticError
 from ..core.templates import DecisionPrompt
 from ..formats import RUN_FILE
 from ..recipe.assembly import compile_recipe, encode_spec, require_assembly
 from ..recipe.configuration import DATA_DEFAULTS, file_sha256
-from ..recipe.fingerprints import source_digest, versions
+from ..recipe.fingerprints import source_digest, stage_components, versions
 from .prepare import prepare_file, prepared_header
 from .prepared import check_base
 
@@ -43,6 +44,8 @@ PREPARATION_MODULES = (
     "data/prepare.py",
     "data/prepared.py",
     "data/records.py",
+    "data/sources.py",
+    "data/sequence.py",
     "data/splits.py",
     "core/joint.py",
 )
@@ -59,6 +62,21 @@ class PreparedModel:
     options: dict
 
 
+def split_digests(by_size, fingerprint, duplicate):
+    digests = {}
+    for group in by_size.values():
+        if not fingerprint and len(group) == 1:
+            continue
+        hashes = {}
+        for split, source in group:
+            digest = file_sha256(source)
+            if digest in hashes:
+                duplicate(split, hashes[digest], "contain identical JSONL data")
+            hashes[digest] = split
+            digests[source] = digest
+    return digests
+
+
 def check_data_files(experiment, *, fingerprint=False):
     files, identities = {}, {}
     by_size = defaultdict(list)
@@ -69,12 +87,13 @@ def check_data_files(experiment, *, fingerprint=False):
                 "data.duplicate_split",
                 "data",
                 f"data.{split} and data.{other} {reason}",
+                fields=(f"data.{split}", f"data.{other}"),
             )
         )
 
-    for split, source in experiment.data_files.items():
-        if source is None:
-            continue
+    from .sources import source_paths, combined_digest
+
+    def register(split, source):
         try:
             info = source.stat()
         except FileNotFoundError:
@@ -85,6 +104,7 @@ def check_data_files(experiment, *, fingerprint=False):
                     "data.missing",
                     "data",
                     f"data.{split}: expected a JSONL file at {source}",
+                    fields=(f"data.{split}",),
                 )
             )
         identity = (info.st_dev, info.st_ino)
@@ -94,40 +114,54 @@ def check_data_files(experiment, *, fingerprint=False):
             )
         identities[identity] = split
         by_size[info.st_size].append((split, source))
-        files[split] = {"source": str(source)}
 
-    # A preview only needs to hash files whose sizes match. Preparation records every hash.
-    for group in by_size.values():
-        if not fingerprint and len(group) == 1:
+    members = {}
+    for split, source in experiment.data_files.items():
+        if source is None:
             continue
-        hashes = {}
-        for split, source in group:
-            digest = file_sha256(source)
-            if digest in hashes:
-                duplicate(split, hashes[digest], "contain identical JSONL data")
-            hashes[digest] = split
-            files[split]["sha256"] = digest
+        reader = getattr(experiment, "data", {}).get("readers", {}).get(split)
+        paths = source_paths(source, reader)
+        files[split] = {"source": str(source)}
+        members[split] = paths
+        for path in paths:
+            register(split, path)
+
+    digests = split_digests(by_size, fingerprint, duplicate)
+    for split, paths in members.items():
+        if all(path in digests for path in paths):
+            files[split]["sha256"] = combined_digest([digests[path] for path in paths])
+            if len(paths) > 1:
+                files[split]["files"] = [
+                    {"source": str(path), "sha256": digests[path]} for path in paths
+                ]
     return files
 
 
 @cache_session()
 def prepare_model(model, base, *, inspect_model=False, device=None):
-    experiment = model.experiment
+    with using_components(model.experiment.component_code):
+        return _prepare_model(model.experiment, base, inspect_model, device)
+
+
+def _prepare_model(experiment, base, inspect_model, device):
     data_files = check_data_files(experiment, fingerprint=True)
     plan = require_assembly(
         compile_recipe(experiment, base, inspect_model=inspect_model, device=device)
     )
     preparation = {
         "preparation_runtime": versions(PREPARATION_PACKAGES),
+        "components": stage_components(plan.spec, "preparation"),
         "preparation_code": source_digest(PREPARATION_MODULES, semantic=True),
     }
     content = preparation_content(plan.spec, preparation)
     header = prepared_header(plan, base, content)
     paths, split_options = {}, {}
-    evaluation = split_data_options(plan.data, plan.spec["deployment"], training=False)
     for split, source in experiment.data_files.items():
         if source is None:
             continue
+        evaluation = split_data_options(
+            plan.data, plan.spec["deployment"], training=False, split=split
+        )
         views = {split: evaluation}
         if split == "train":
             views["train"] = split_data_options(
@@ -148,24 +182,38 @@ def prepare_model(model, base, *, inspect_model=False, device=None):
     return PreparedModel(plan, header, paths, data_files, preparation, split_options)
 
 
-def split_data_options(data, deployment, *, training):
+def split_data_options(data, deployment, *, training, split=None):
     options = (
         dict(data)
         if training
         else {
             **DATA_DEFAULTS,
             "seed": data["seed"],
+            "preprocess_workers": data.get("preprocess_workers", 0),
             "group_material": False,
             "choice_strategy": deployment["choice_strategy"],
             "choice_pair_fraction": data["evaluation_pair_fraction"],
         }
     )
+    options.pop("readers", None)
+    if reader := data.get("readers", {}).get("train" if training else split):
+        options["reader"] = reader
     options.pop("evaluation_pair_fraction")
     options.pop("max_prompt_tokens")
     return options
 
 
 def preparation_content(spec, metadata):
+    if (
+        network := spec.get("components", {})
+        .get("head", {})
+        .get("graph", {})
+        .get("network")
+    ):
+        metadata = {
+            **metadata,
+            "network_sources": [s["source"] for s in network["inputs"]],
+        }
     return encode_spec(
         {**{key: spec[key] for key in PREPARATION_FIELDS if key in spec}, **metadata}
     )
@@ -188,7 +236,7 @@ def cached_split(source, digest, content, header, options, build_template):
         cache.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=cache, prefix=".prepare-") as directory:
             pending = Path(directory) / "entry"
-            count = prepare_file(
+            prepare_file(
                 source,
                 pending / output.name,
                 pending / spec.name,
@@ -203,10 +251,6 @@ def cached_split(source, digest, content, header, options, build_template):
             except OSError:
                 if not entry.is_dir():
                     raise
-            else:
-                print(f"Wrote {count} questions to {output}", flush=True)
-    else:
-        print(f"Reusing prepared data for {source} from {output}", flush=True)
     with output.open(encoding="utf-8") as stream:
         if json.loads(stream.readline()) != expected or spec.read_bytes() != content:
             raise ValueError(f"prepared cache entry does not match its key: {entry}")

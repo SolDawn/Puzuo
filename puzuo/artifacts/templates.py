@@ -148,14 +148,16 @@ def independent_template(body, prompt, *, pointwise, separator):
     if not pointwise:
         return render(False)
     candidate = render(True)
-    if set(prompt.labels) == {"choice"}:
+    if all(task.pointwise for task in prompt.tasks.values()):
         return candidate
     return conditional_candidate_prompt(candidate, render(False))
 
 
 def export_prompt(body, prompt, choice_strategy):
     layout = "joint" if prompt.joint else "independent"
-    pointwise = choice_strategy == "pointwise" and "choice" in prompt.labels
+    pointwise = choice_strategy == "pointwise" and any(
+        task.pointwise for task in prompt.tasks.values()
+    )
     source = without_component_header(body)
     specialized = (
         layout == "independent"

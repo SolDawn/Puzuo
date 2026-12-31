@@ -1,28 +1,24 @@
 """Describe resolved components and check how their capabilities fit together."""
 
 import math
-from typing import Mapping
 
 from ..core.backbones import supports_flash_blocks, unsupported_attention
 from ..core.contracts import Component, Conflict, DiagnosticError
 from ..core.heads import head_config, scores_candidates
 from ..core.readouts import reads_candidates, supports_packed
 
-QUESTION_SCORING = (
-    {"readout": "question-mean", "head": "linear"},
-    "Pools the full prompt and uses a linear head.",
-)
-CANDIDATE_TEMPLATE = (
-    {"template": "independent"},
-    "Uses the built-in template that marks the end of each candidate.",
-)
-
 
 def head_capabilities(head):
+    return scoring_capabilities(
+        scores_candidates(head), getattr(head, "candidate_only", False)
+    )
+
+
+def scoring_capabilities(candidate_scores, candidate_only):
     result = {"head.option_scores"}
-    if scores_candidates(head):
+    if candidate_scores:
         result.add("head.candidate_scores")
-    if not getattr(head, "candidate_only", False):
+    if not candidate_only:
         result.add("head.question_scores")
     return result
 
@@ -40,6 +36,21 @@ def readout_capabilities(readout):
     return result
 
 
+def readout_requirements(candidate, joint):
+    needs = ["backbone.hidden_states"]
+    if candidate:
+        needs.extend(
+            (
+                "template.candidate_positions",
+                "template.token_offsets",
+                "task.choice_only",
+            )
+        )
+    elif joint:
+        needs.append("template.question_positions")
+    return needs
+
+
 def describe_backbone(model_type, adapter, attention_modes, packed):
     provides = {"backbone.hidden_states", "backbone.output_embeddings"}
     provides.update(f"backbone.attention.{mode}" for mode in attention_modes)
@@ -54,11 +65,21 @@ def describe_backbone(model_type, adapter, attention_modes, packed):
     )
 
 
+def single_task(tasks, flag):
+    from ..core.tasks import CORE_TASKS
+
+    if len(tasks) != 1:
+        return False
+    kind, task = next(iter(tasks.items()))
+    return getattr(task, flag, getattr(CORE_TASKS.get(kind), flag, False))
+
+
 def task_capabilities(tasks):
     optional = {
-        "task.noul": "noul" in tasks,
-        "task.choice_only": tasks.keys() == {"choice"},
-        "task.score_only": tasks.keys() == {"score"},
+        "task.noul": any(getattr(task, "binary", False) for task in tasks.values()),
+        "task.matching_only": set(tasks) == {"matching"},
+        "task.choice_only": single_task(tasks, "candidate_scoring"),
+        "task.score_only": single_task(tasks, "ordered"),
         "task.pointwise": any(task.pointwise for task in tasks.values()),
         "task.reorder": any(task.consistency for task in tasks.values()),
         "task.ordered": any(task.ordered for task in tasks.values()),
@@ -127,16 +148,7 @@ def describe_components(
             "readout",
             renderer.readout,
             provides=provides["readout"],
-            requires=(
-                "backbone.hidden_states",
-                "template.candidate_positions",
-                "template.token_offsets",
-                "task.choice_only",
-            )
-            if candidate
-            else ("backbone.hidden_states", "template.question_positions")
-            if renderer.joint
-            else ("backbone.hidden_states",),
+            requires=readout_requirements(candidate, renderer.joint),
             implementations=(renderer.readout_impl,),
         ),
         "head": Component.describe(
@@ -162,11 +174,15 @@ def check_requirements(components, specific_conflicts):
             for capability in component.requires - available
             if (kind, capability) not in reported
         ):
+            keys = {"task": "types", "backbone": "backbone.path"}
+            related = [kind, *(cap.split(".", 1)[0] for cap in missing)]
+            fields = dict.fromkeys(keys.get(k, k) for k in related if k in components)
             yield Conflict.rule(
                 f"component.{kind}.requirements",
                 kind,
-                f"{component.name} requires capabilities: {', '.join(missing)}",
+                f"{component.name} requires capabilities that no selected component provides: {', '.join(missing)}",
                 missing=missing,
+                fields=fields,
             )
 
 
@@ -175,65 +191,42 @@ def candidate_template_conflict(message):
         "readout.candidate_positions",
         "readout",
         message,
+        fields=("readout", "template"),
         missing=("template.candidate_positions",),
-        alternatives=[CANDIDATE_TEMPLATE, QUESTION_SCORING],
     )
 
 
-def check_scoring_head(candidate, head):
+def check_scoring_head(candidate, head, *, field="head"):
     if not candidate:
         if getattr(head, "candidate_only", False):
             yield Conflict.rule(
                 "head.candidate_features",
                 "head",
-                "the selected head requires a candidate readout",
+                "the selected head needs one feature vector per candidate [B, C, H], but the readout returns one per question [B, H]",
+                fields=(field, "readout"),
                 missing=("readout.candidate_features",),
-                alternatives=[
-                    (
-                        {"head": "linear"},
-                        "Uses a linear head with the selected question readout.",
-                    ),
-                    (
-                        {
-                            "question_layout": "independent",
-                            "readout": "candidate-last",
-                            "types": ["choice"],
-                            **CANDIDATE_TEMPLATE[0],
-                            "backbone.attention": "causal",
-                            "data.choice_strategy": "listwise",
-                            "training.shared_prefix_training": False,
-                        },
-                        "Uses the selected head to score candidate ends in a choice-only recipe.",
-                    ),
-                ],
             )
         return
     if not scores_candidates(head):
         yield Conflict.rule(
             "head.candidate_scores",
             "head",
-            "the selected head cannot score candidate features",
+            "the readout returns one vector per candidate [B, C, H], but the head expects one per question [B, H]",
+            fields=(field, "readout"),
             missing=("readout.question_features",),
-            alternatives=[
-                (
-                    {"head": "candidate-linear"},
-                    "Uses a shared linear weight row to score each candidate.",
-                ),
-                QUESTION_SCORING,
-            ],
         )
 
 
 def check_scoring_layout(renderer, head):
-    if "task.score_only" in getattr(head, "requires", ()) and renderer.tasks.keys() != {
-        "score"
-    }:
+    if "task.score_only" in getattr(head, "requires", ()) and not single_task(
+        renderer.tasks, "ordered"
+    ):
         yield Conflict.rule(
             "head.score_only",
             "head",
             "the selected head requires ordered score questions alone",
+            fields=("head", "types"),
             missing=("task.score_only",),
-            alternatives=[({"types": ["score"]}, "Uses ordered score questions.")],
         )
     elif validate_rows := getattr(head, "validate_rows", None):
         rows = {
@@ -243,44 +236,34 @@ def check_scoring_layout(renderer, head):
         try:
             validate_rows(rows)
         except ValueError as exc:
-            yield Conflict("head.row_layout", "head", str(exc))
+            yield Conflict(
+                "head.row_layout", "head", str(exc), fields=("head", "labels")
+            )
     yield from check_scoring_head(renderer.candidate_scoring, head)
     if not renderer.candidate_scoring:
         return
-    if renderer.tasks.keys() != {"choice"}:
+    if not single_task(renderer.tasks, "candidate_scoring"):
         yield Conflict.rule(
             "readout.candidate_task",
             "readout",
-            "candidate scoring requires the choice task alone",
+            "candidate scoring requires a single task with candidate scoring support",
+            fields=("readout", "types"),
             missing=("task.choice_only",),
-            alternatives=[
-                (
-                    {"types": ["choice"], "data.choice_strategy": "listwise"},
-                    "Keeps only single-choice questions in the recipe.",
-                ),
-                QUESTION_SCORING,
-            ],
         )
     if renderer.attention != "causal":
         yield Conflict.rule(
             "readout.candidate_attention",
             "readout",
             "candidate scoring requires causal attention",
-            alternatives=[
-                (
-                    {"backbone.attention": "causal"},
-                    "Uses left-to-right attention and requires preparing data again.",
-                ),
-                QUESTION_SCORING,
-            ],
+            fields=("readout", "backbone.attention"),
         )
     if not renderer.tokenizer.is_fast:
         yield Conflict.rule(
             "readout.candidate_tokenizer",
             "readout",
             "candidate scoring requires a fast tokenizer with token offsets",
+            fields=("readout", "backbone.path"),
             missing=("template.token_offsets",),
-            alternatives=[QUESTION_SCORING],
         )
     if not renderer.has_candidate_anchors:
         yield candidate_template_conflict(
@@ -307,21 +290,13 @@ def check_backbone(experiment, spec, config, profile, adapter, *, training_check
     modes = [mode for mode, error in validation.items() if error is None]
     message = unsupported_attention(profile, attention)
     if message:
-        path = "backbone.attention"
-        alternatives = [
-            (
-                {path: mode},
-                "Changes token visibility and requires preparing and training for that mode.",
-            )
-            for mode in modes
-        ]
         conflicts.append(
             Conflict.rule(
                 "backbone.attention",
                 "backbone",
                 message,
+                fields=("backbone.attention", "backbone.path"),
                 missing=(f"backbone.attention.{attention}",),
-                alternatives=alternatives,
             )
         )
     checked_mode = (modes or profile["attention_modes"])[0] if message else attention
@@ -332,13 +307,8 @@ def check_backbone(experiment, spec, config, profile, adapter, *, training_check
                 "backbone.packed",
                 "backbone",
                 packed_error,
+                fields=("backbone.attention", "training.shared_prefix_training"),
                 missing=("backbone.packed",),
-                alternatives=[
-                    (
-                        {"training.shared_prefix_training": False},
-                        "Trains on independent question sequences.",
-                    )
-                ],
             )
         )
     if not message and not sharing and validation[attention]:
@@ -372,18 +342,20 @@ def check_choice_policy(task, strategy, section):
             "task",
             "pointwise choice needs an enabled task with pointwise support",
             missing=("task.pointwise",),
-            alternatives=[
-                (
-                    {f"{section}.choice_strategy": "listwise"},
-                    "Scores questions without candidate expansion.",
-                )
-            ],
+            fields=("types", f"{section}.choice_strategy"),
         )
 
 
 def check_training(components, experiment, renderer, options, profile):
     training = experiment.training
     yield from check_training_parameters(training)
+    if "best_model" in training and experiment.data_files.get("validation") is None:
+        yield Conflict.rule(
+            "training.validation_split",
+            "training",
+            "training.best_model and early_stopping require data.validation",
+            fields=("training.best_model", "data.validation"),
+        )
     eval_steps = training["eval_steps"]
     if (
         type(eval_steps) is int
@@ -394,16 +366,7 @@ def check_training(components, experiment, renderer, options, profile):
             "training.validation_split",
             "training",
             "training.eval_steps requires data.validation",
-            alternatives=[
-                (
-                    {"data.validation": "validation.jsonl"},
-                    "Set this path to your validation JSONL.",
-                ),
-                (
-                    {"training.eval_steps": None},
-                    "Disable validation during training, or remove eval_steps.",
-                ),
-            ],
+            fields=("training.eval_steps", "data.validation"),
         )
     pair_fraction = options["choice_pair_fraction"]
     consistency = training["choice_consistency_weight"]
@@ -415,48 +378,27 @@ def check_training(components, experiment, renderer, options, profile):
             "training.choice_pairs",
             "training",
             "training.choice_consistency_weight requires a positive data.choice_pair_fraction",
-            alternatives=[
-                (
-                    {"data.choice_pair_fraction": 1.0},
-                    "Prepares a reordered view for each eligible question.",
-                ),
-                (
-                    {"training.choice_consistency_weight": 0},
-                    "Disables the consistency loss.",
-                ),
-            ],
+            fields=("training.choice_consistency_weight", "data.choice_pair_fraction"),
         )
     sharing = training["shared_prefix_training"]
-    stop_sharing = (
-        {"training.shared_prefix_training": False},
-        "Trains on independent question sequences.",
-    )
     if type(sharing) is not bool:
         yield Conflict.rule(
             "training.shared_prefix",
             "training",
             "training.shared_prefix_training must be boolean",
+            fields=("training.shared_prefix_training",),
         )
     elif sharing:
         if "readout.packed" not in components["readout"].provides:
-            alternatives: list[tuple[Mapping[str, object], str]] = [stop_sharing]
-            last = {"readout": "question-last"}
-            if renderer.candidate_scoring:
-                last["head"] = "linear"
-            alternatives.append(
-                (
-                    last,
-                    "Uses the final token identified by score_anchor in the template.",
-                )
-            )
             yield Conflict.rule(
                 "readout.packed",
                 "readout",
                 f"{renderer.readout!r} readout does not support shared-prefix training",
+                fields=("readout", "training.shared_prefix_training"),
                 missing=("readout.packed",),
-                alternatives=alternatives,
             )
     backend = training["attention_backend"]
+    yield from check_attention_path(training, profile, renderer.attention)
     flash_blocks = renderer.attention == "blocks" and supports_flash_blocks(
         profile["model_type"]
     )
@@ -470,12 +412,11 @@ def check_training(components, experiment, renderer, options, profile):
             "training.attention_backend",
             "training",
             f"this attention and sharing configuration requires attention_backend: {backends}",
-            alternatives=[
-                (
-                    {"training.attention_backend": "sdpa"},
-                    "Selects the SDPA training attention backend.",
-                )
-            ],
+            fields=(
+                "training.attention_backend",
+                "backbone.attention",
+                "training.shared_prefix_training",
+            ),
         )
 
     yield from check_training_choice(
@@ -485,6 +426,37 @@ def check_training(components, experiment, renderer, options, profile):
         options,
         pair_fraction or consistency_enabled,
     )
+
+
+def check_attention_path(training, profile, attention):
+    from ..core.attention import (
+        check_attention_path as validate_path,
+        native_visibility,
+    )
+    from ..core.backbones import backbone_adapter
+
+    try:
+        validate_path(
+            backbone_adapter(profile["model_type"]),
+            attention,
+            training["attention_backend"],
+        )
+        if training["shared_prefix_training"] and not native_visibility():
+            raise ValueError(
+                "Shared-prefix packing bypasses attention.mask. Disable training.shared_prefix_training or select attention: visibility."
+            )
+    except ValueError as exc:
+        yield Conflict.rule(
+            "attention.execution_path",
+            "attention",
+            str(exc),
+            fields=(
+                "attention",
+                "training.shared_prefix_training",
+                "training.attention_backend",
+                "backbone.attention",
+            ),
+        )
 
 
 def check_training_choice(task, experiment, renderer, options, with_pairs):
@@ -497,63 +469,48 @@ def check_training_choice(task, experiment, renderer, options, with_pairs):
     if options["evaluation_pair_fraction"] and not can_reorder_options(
         renderer, experiment.deployment["choice_strategy"]
     ):
-        yield Conflict(
+        yield Conflict.rule(
             "data.evaluation_pair_fraction",
             "data",
             "evaluation pairs require a deployed question with reorder support",
+            fields=(
+                "data.evaluation_pair_fraction",
+                "deployment.choice_strategy",
+                "types",
+            ),
         )
     if not can_reorder_options(renderer, strategy):
         if strategy == "pointwise":
-            retain_listwise = []
-            if "task.reorder" in task.provides:
-                retain_listwise.append(
-                    (
-                        {"data.choice_strategy": "both"},
-                        "Retains the original questions for reordering.",
-                    )
-                )
             if options["shuffle_choice"]:
                 yield Conflict.rule(
                     "data.shuffle_choice",
                     "data",
                     "data.shuffle_choice requires original choice questions to be retained",
-                    alternatives=[
-                        *retain_listwise,
-                        ({"data.shuffle_choice": False}, "Disables option shuffling."),
-                    ],
+                    fields=("data.shuffle_choice", "data.choice_strategy"),
                 )
             if with_pairs:
                 yield Conflict.rule(
                     "task.pointwise_pairs",
                     "task",
                     "choice consistency requires listwise or both for questions expanded by pointwise",
-                    alternatives=[
-                        *retain_listwise,
-                        (
-                            {
-                                "data.choice_pair_fraction": 0,
-                                "training.choice_consistency_weight": 0,
-                            },
-                            "Disables paired option views and their consistency loss.",
-                        ),
-                    ],
+                    fields=(
+                        "data.choice_strategy",
+                        "data.choice_pair_fraction",
+                        "training.choice_consistency_weight",
+                    ),
                 )
         elif with_pairs or options["shuffle_choice"]:
             yield Conflict.rule(
                 "task.reorder",
                 "task",
                 "choice shuffling and consistency need an enabled task with reorder support",
+                fields=(
+                    "types",
+                    "data.shuffle_choice",
+                    "data.choice_pair_fraction",
+                    "training.choice_consistency_weight",
+                ),
                 missing=("task.reorder",),
-                alternatives=[
-                    (
-                        {
-                            "data.shuffle_choice": False,
-                            "data.choice_pair_fraction": 0,
-                            "training.choice_consistency_weight": 0,
-                        },
-                        "Disables option reordering.",
-                    )
-                ],
             )
     if (
         experiment.training["ordinal_loss_weight"]
@@ -563,17 +520,16 @@ def check_training_choice(task, experiment, renderer, options, with_pairs):
             "task.ordered",
             "task",
             "ordinal loss needs an enabled ordered task",
+            fields=("types", "training.ordinal_loss_weight"),
             missing=("task.ordered",),
-            alternatives=[
-                (
-                    {"training.ordinal_loss_weight": 0},
-                    "Disables the ordinal training penalty.",
-                )
-            ],
         )
 
 
 def check_training_parameters(training):
+    def invalid(key, rule):
+        field = f"training.{key}"
+        return Conflict(field, "training", f"{field} must be {rule}", fields=(field,))
+
     nullable = ("max_steps", "save_steps", "eval_steps")
     positive = (
         "epochs",
@@ -592,20 +548,12 @@ def check_training_parameters(training):
             continue
         if type(training[key]) is not int or training[key] < 1:
             allowance = " or null" if key in nullable else ""
-            yield Conflict(
-                f"training.{key}",
-                "training",
-                f"training.{key} must be a positive integer{allowance}",
-            )
+            yield invalid(key, f"a positive integer{allowance}")
     limit = training["save_total_limit"]
     if type(limit) is not int or limit < 0:
-        yield Conflict(
-            "training.save_total_limit",
-            "training",
-            "training.save_total_limit must be a nonnegative integer",
-        )
+        yield invalid("save_total_limit", "a nonnegative integer")
     if type(training["seed"]) is not int:
-        yield Conflict("training.seed", "training", "training.seed must be an integer")
+        yield invalid("seed", "an integer")
     for key in (
         "export_on_finish",
         "gradient_checkpointing",
@@ -614,18 +562,12 @@ def check_training_parameters(training):
         "fused_adamw",
     ):
         if type(training[key]) is not bool:
-            yield Conflict(
-                f"training.{key}", "training", f"training.{key} must be boolean"
-            )
+            yield invalid(key, "boolean")
     for key in ("lora_dropout", "cosine_warmup_ratio"):
         if key in training:
             value = training[key]
             if type(value) not in (float, int) or not 0 <= value <= 1:
-                yield Conflict(
-                    f"training.{key}",
-                    "training",
-                    f"training.{key} must be between 0 and 1",
-                )
+                yield invalid(key, "between 0 and 1")
     for key in (
         "ordinal_loss_weight",
         "choice_consistency_weight",
@@ -637,11 +579,7 @@ def check_training_parameters(training):
     ):
         value = training[key]
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-            yield Conflict(
-                f"training.{key}",
-                "training",
-                f"training.{key} must be a finite nonnegative number",
-            )
+            yield invalid(key, "a finite nonnegative number")
 
 
 def validate_training_views(config, has_pairs, has_ordered):
@@ -651,16 +589,11 @@ def validate_training_views(config, has_pairs, has_ordered):
                 "data.choice_pairs",
                 "data",
                 "data.train produced no reordered choice pairs for the consistency loss",
-                alternatives=[
-                    (
-                        {"data.choice_pair_fraction": 1.0},
-                        "Prepares a pair for every eligible multi-option question.",
-                    ),
-                    (
-                        {"training.choice_consistency_weight": 0},
-                        "Disables the consistency loss.",
-                    ),
-                ],
+                fields=(
+                    "data.train",
+                    "data.choice_pair_fraction",
+                    "training.choice_consistency_weight",
+                ),
             )
         )
     if config["ordinal_loss_weight"] and not has_ordered:

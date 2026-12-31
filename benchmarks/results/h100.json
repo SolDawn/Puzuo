@@ -1,0 +1,787 @@
+{
+  "python": "3.12.15",
+  "device": "cuda",
+  "devices": [
+    "NVIDIA H100 80GB HBM3",
+    "NVIDIA H100 80GB HBM3"
+  ],
+  "cuda": "13.0",
+  "packages": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0",
+    "puzuo": "1.0.0"
+  },
+  "package_digest": "fad343b9f9bc981e04d9d531ce2dd6d7aed4a658c2229bbc3c79e90f589c4faa",
+  "steps": 3,
+  "suites": [
+    "accuracy",
+    "throughput",
+    "memory",
+    "shared_prefix",
+    "feature_cache",
+    "distributed",
+    "inference"
+  ],
+  "cases": {
+    "baseline": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 2.6043978296220303,
+      "questions_per_second": 3.4556932499464366,
+      "forward_tokens": 615,
+      "peak_allocated_bytes_by_rank": [
+        1438555136
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.8056401060894132,
+      "checkpoint_seconds": 0.11594841908663511,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3"
+      ],
+      "wall_seconds": 13.182231220416725,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.176252543926239
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2977851629257202
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.021328330039978
+        }
+      },
+      "inference": {
+        "1": {
+          "median_batch_ms": 17.475987784564495,
+          "requests_per_second": 57.62074694540234,
+          "batch_seconds": [
+            0.016835707239806652,
+            0.01764390990138054,
+            0.017923517152667046,
+            0.01820106990635395,
+            0.017623182386159897,
+            0.0172163313254714,
+            0.016438012942671776,
+            0.016714894212782383,
+            0.017521212808787823,
+            0.017430762760341167
+          ]
+        },
+        "4": {
+          "median_batch_ms": 20.32680483534932,
+          "requests_per_second": 201.78137316450605,
+          "batch_seconds": [
+            0.020396829582750797,
+            0.018399246968328953,
+            0.018327850848436356,
+            0.01869209762662649,
+            0.01984997373074293,
+            0.020256780087947845,
+            0.02071658242493868,
+            0.020581122487783432,
+            0.020491059869527817,
+            0.020522809587419033
+          ]
+        }
+      }
+    },
+    "last": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 2.709996863268316,
+      "questions_per_second": 3.3210370543181376,
+      "forward_tokens": 624,
+      "peak_allocated_bytes_by_rank": [
+        1438730240
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.7188619812950492,
+      "checkpoint_seconds": 0.1197853023186326,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3",
+        "readout=question-last"
+      ],
+      "wall_seconds": 10.971184787340462,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.4303932189941406
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.8009885549545288
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 2.0320658683776855
+        }
+      }
+    },
+    "mlp": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 2.672578554600477,
+      "questions_per_second": 3.36753431793716,
+      "forward_tokens": 615,
+      "peak_allocated_bytes_by_rank": [
+        1440672768
+      ],
+      "trainable_parameters": 10420479,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.7782891383394599,
+      "checkpoint_seconds": 0.11493441928178072,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3",
+        "head=mlp"
+      ],
+      "wall_seconds": 10.978824955411255,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.5601187944412231
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.333286166191101
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2903984785079956
+        }
+      }
+    },
+    "qwen2": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 2.840795367024839,
+      "questions_per_second": 3.1681268226742034,
+      "forward_tokens": 615,
+      "peak_allocated_bytes_by_rank": [
+        1213857792
+      ],
+      "trainable_parameters": 9026688,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.6501268418505788,
+      "checkpoint_seconds": 0.12426186539232731,
+      "recipe": "quickstart",
+      "model": "Qwen2.5-0.5B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3"
+      ],
+      "wall_seconds": 12.771287970244884,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 2.8704216480255127
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.0278043746948242
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2111119031906128
+        }
+      }
+    },
+    "bert": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 0.8336569210514426,
+      "questions_per_second": 10.795807930975764,
+      "forward_tokens": 552,
+      "peak_allocated_bytes_by_rank": [
+        131649536
+      ],
+      "trainable_parameters": 720384,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.3097972711548209,
+      "checkpoint_seconds": 0.022557557560503483,
+      "recipe": "quickstart",
+      "model": "bge-small-zh-v1.5",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3"
+      ],
+      "wall_seconds": 7.908970064483583,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.625572919845581
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.101563572883606
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.1070071458816528
+        }
+      }
+    },
+    "batch3": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 3,
+      "gradient_accumulation": 1,
+      "training_seconds": 1.5406829360872507,
+      "questions_per_second": 5.841565314442036,
+      "forward_tokens": 615,
+      "peak_allocated_bytes_by_rank": [
+        1452434432
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 3,
+      "model_setup_seconds": 0.851172037422657,
+      "checkpoint_seconds": 0.13761755358427763,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.batch_size=3",
+        "training.gradient_accumulation=1"
+      ],
+      "wall_seconds": 9.933517461642623,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.6388393640518188
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.9418452978134155
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.8912389278411865
+        }
+      }
+    },
+    "bf16": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 2.9236768018454313,
+      "questions_per_second": 3.078315631303426,
+      "forward_tokens": 615,
+      "peak_allocated_bytes_by_rank": [
+        1452259328
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": true,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.9333448652178049,
+      "checkpoint_seconds": 0.13693670742213726,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3",
+        "training.bf16_autocast=true"
+      ],
+      "wall_seconds": 11.968048277311027,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.17911070585250854
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.287522792816162
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.004233479499817
+        }
+      }
+    },
+    "full": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 1.9445231035351753,
+      "questions_per_second": 4.628384195403927,
+      "forward_tokens": 615,
+      "peak_allocated_bytes_by_rank": [
+        10855375360
+      ],
+      "trainable_parameters": 596311040,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.5209437720477581,
+      "checkpoint_seconds": 4.52816239092499,
+      "recipe": "full-finetuning",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3"
+      ],
+      "wall_seconds": 15.28406556788832,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.3416733741760254
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 4.365201950073242
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 3.9967005252838135
+        }
+      }
+    },
+    "frozen": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 0.19740934297442436,
+      "questions_per_second": 45.59054735907817,
+      "forward_tokens": 0,
+      "peak_allocated_bytes_by_rank": [
+        1234508800
+      ],
+      "trainable_parameters": 164095,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": false,
+      "feature_seconds": 1.4500791663303971,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.2006093729287386,
+      "checkpoint_seconds": 0.0038380278274416924,
+      "recipe": "frozen-backbone",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3"
+      ],
+      "wall_seconds": 9.477312309667468,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.24322044849395752
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2230539321899414
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2911317348480225
+        }
+      }
+    },
+    "unpacked": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 3,
+      "gradient_accumulation": 1,
+      "training_seconds": 1.5799148734658957,
+      "questions_per_second": 5.696509445636456,
+      "forward_tokens": 4203,
+      "peak_allocated_bytes_by_rank": [
+        1706633216
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 3,
+      "model_setup_seconds": 0.8053352748975158,
+      "checkpoint_seconds": 0.13922222517430782,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.batch_size=3",
+        "training.gradient_accumulation=1",
+        "data.train=<temp>/long.jsonl",
+        "training.shared_prefix_training=False"
+      ],
+      "wall_seconds": 10.496756198816001,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.543947160243988
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.6902374625205994
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.5903083086013794
+        }
+      }
+    },
+    "packed": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 3,
+      "gradient_accumulation": 1,
+      "training_seconds": 1.4176602680236101,
+      "questions_per_second": 6.348488564574846,
+      "forward_tokens": 1569,
+      "peak_allocated_bytes_by_rank": [
+        1495003648
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 3,
+      "local_batches": 3,
+      "model_setup_seconds": 0.7630753442645073,
+      "checkpoint_seconds": 0.11593139450997114,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.batch_size=3",
+        "training.gradient_accumulation=1",
+        "data.train=<temp>/long.jsonl",
+        "training.shared_prefix_training=True"
+      ],
+      "wall_seconds": 10.225368618965149,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.20546752214431763
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 0.8390486240386963
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.6185659766197205
+        }
+      }
+    },
+    "warm": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 9,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 3,
+      "training_seconds": 0.40788264758884907,
+      "questions_per_second": 22.065170100278735,
+      "forward_tokens": 0,
+      "peak_allocated_bytes_by_rank": [
+        71839232
+      ],
+      "trainable_parameters": 164095,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": true,
+      "feature_seconds": 0.00034153833985328674,
+      "shared_prefix_batches": 0,
+      "local_batches": 9,
+      "model_setup_seconds": 0.15820595901459455,
+      "checkpoint_seconds": 0.0034291278570890427,
+      "recipe": "frozen-backbone",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=3"
+      ],
+      "wall_seconds": 7.547161773778498,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.24322044849395752
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2230539321899414
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2911317348480225
+        }
+      }
+    },
+    "single": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 6,
+      "world_size": 1,
+      "batch_size": 1,
+      "gradient_accumulation": 2,
+      "training_seconds": 2.0594671135768294,
+      "questions_per_second": 2.913374999020671,
+      "forward_tokens": 409,
+      "peak_allocated_bytes_by_rank": [
+        1437327872
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 6,
+      "model_setup_seconds": 0.7953288732096553,
+      "checkpoint_seconds": 0.11937671527266502,
+      "recipe": "quickstart",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=2"
+      ],
+      "wall_seconds": 10.331903513520956,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.05083274841308594
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.8841137886047363
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.4000266790390015
+        }
+      }
+    },
+    "ddp": {
+      "step": 3,
+      "status": "completed",
+      "run_questions": 6,
+      "world_size": 2,
+      "batch_size": 1,
+      "gradient_accumulation": 1,
+      "training_seconds": 1.4595366064459085,
+      "questions_per_second": 4.110893809378644,
+      "forward_tokens": 403,
+      "peak_allocated_bytes_by_rank": [
+        1759993344,
+        1759993344
+      ],
+      "trainable_parameters": 10353664,
+      "backend": "sdpa",
+      "bf16_autocast": false,
+      "feature_cache_hit": null,
+      "feature_seconds": null,
+      "shared_prefix_batches": 0,
+      "local_batches": 3,
+      "model_setup_seconds": 1.3331436086446047,
+      "checkpoint_seconds": 0.14421211928129196,
+      "recipe": "multi-gpu",
+      "model": "Qwen3-0.6B",
+      "overrides": [
+        "training.save_total_limit=0",
+        "training.epochs=3",
+        "training.gradient_accumulation=1"
+      ],
+      "wall_seconds": 21.078364674001932,
+      "validation": {
+        "noul": {
+          "count": 1,
+          "accuracy": 1.0,
+          "f1": 1.0,
+          "nll": 0.1754692792892456
+        },
+        "choice": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 1.2774617671966553
+        },
+        "score": {
+          "count": 1,
+          "accuracy": 0.0,
+          "f1": 0.0,
+          "nll": 0.9751666784286499
+        }
+      }
+    }
+  }
+}

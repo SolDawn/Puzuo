@@ -22,6 +22,22 @@ def command(*args):
     return json.loads(out.getvalue())
 
 
+MODEL = {
+    "base": {"path": "weights/tiny"},
+    "decision": {
+        "attention": "causal",
+        "types": ["choice"],
+        "readout": "question-mean",
+        "components": {
+            "backbone": {"profile": {"model_type": "qwen3"}},
+            "head": {"type": "linear"},
+            "template": {"type": "independent"},
+        },
+        "data_components": {"labels/standard": "hash"},
+    },
+}
+
+
 class ManagementTests(unittest.TestCase):
     def test_new_training_versions_hash_only_changed_weight_files(self):
         from puzuo.recipe.configuration import file_sha256
@@ -122,6 +138,7 @@ class ManagementTests(unittest.TestCase):
                     {
                         "name": "a",
                         "version": 1,
+                        **MODEL,
                         "run_id": "id",
                         "model": "model.yaml",
                         "prepared": {},
@@ -134,6 +151,7 @@ class ManagementTests(unittest.TestCase):
             (row,) = command("runs", "list", folder)
             self.assertEqual(row, command("runs", "show", run))
             self.assertIsNone(row["step"])
+            self.assertEqual(row["components"]["family"], "qwen3")
             self.assertFalse(row["resumable"])
             older = run / "checkpoints/step-2"
             latest = run / "checkpoints/step-10"
@@ -148,6 +166,10 @@ class ManagementTests(unittest.TestCase):
             (older / "training_state.pt").touch()
             self.assertFalse(command("runs", "show", run)["resumable"])
             (latest / "training_state.pt").touch()
+            self.assertFalse(command("runs", "show", run)["resumable"])
+            from puzuo.runs.checkpoints import seal
+
+            seal(latest)
             (run / "export").mkdir()
             (run / "export/decision_config.json").touch()
             reports = run / "reports"
@@ -176,6 +198,7 @@ class ManagementTests(unittest.TestCase):
                         "model": "model.yaml",
                         "version": 1,
                         "format": DEFINITION_FORMAT,
+                        **MODEL,
                         "run_id": "id",
                         "prepared": {},
                         "training": {"backbone_tuning": "lora"},

@@ -59,7 +59,14 @@ class JointLayoutTests(unittest.TestCase):
                             torch.allclose(hidden[0, 1], hidden[1, 1]), mode == "causal"
                         )
                         torch.testing.assert_close(hidden[0, :4], hidden[2, :4])
-            self.assertEqual(tested_adapters, set(BUILTINS.values()))
+            self.assertEqual(
+                tested_adapters,
+                {
+                    a
+                    for a in BUILTINS.values()
+                    if not getattr(a, "embedding_only", False)
+                },
+            )
 
     def test_causal_chunk_cache_matches_full_forward_on_supported_backbones(self):
         from types import SimpleNamespace
@@ -476,7 +483,10 @@ class JointLayoutTests(unittest.TestCase):
             deployed = DecisionModel(run / "export", device="cpu")
             self.assertEqual(deployed.prompt.attention, "bidirectional")
             validation = json.loads((model / "validation.jsonl").read_text())
-            adapter = backbone_adapter("qwen3_5_text")
+            from puzuo.core.catalog import using_components
+
+            with using_components(deployed._component_code):
+                adapter = backbone_adapter("qwen3_5_text")
             with patch.object(
                 adapter, "forward_hidden", wraps=adapter.forward_hidden
             ) as forward:

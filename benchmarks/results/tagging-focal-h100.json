@@ -1,0 +1,78 @@
+{
+  "device": "NVIDIA H100 80GB HBM3",
+  "packages": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0",
+    "puzuo": "1.0.0"
+  },
+  "package_digest": "02b85af3c9f69fb767dda6226e08b8046109116b5bfa027da16348c10fe7f92c",
+  "trials": [
+    {
+      "case": "wnut-focal",
+      "model": "Qwen3-0.6B",
+      "seed": 42,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 256,
+      "training_seconds": 76.50533262081444,
+      "views_per_second": 246.10049201821985,
+      "peak_bytes": 2001395712,
+      "test": {
+        "tp": 72,
+        "fp": 23,
+        "tn": 4192,
+        "fn": 312,
+        "accuracy": 0.9271580778430093,
+        "majority": 0.9165035877364645,
+        "precision": 0.7578947368421053,
+        "recall": 0.1875,
+        "f1": 0.30062630480167013
+      }
+    },
+    {
+      "case": "wnut-focal",
+      "model": "Qwen3-0.6B",
+      "seed": 43,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 256,
+      "training_seconds": 99.22866458259523,
+      "views_per_second": 189.74355927493195,
+      "peak_bytes": 2001395712,
+      "test": {
+        "tp": 23,
+        "fp": 3,
+        "tn": 4212,
+        "fn": 361,
+        "accuracy": 0.9208523592085236,
+        "majority": 0.9165035877364645,
+        "precision": 0.8846153846153846,
+        "recall": 0.059895833333333336,
+        "f1": 0.11219512195121951
+      }
+    }
+  ]
+}

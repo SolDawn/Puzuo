@@ -1,0 +1,8 @@
+{"state": {"query": "忘记密码怎么登录", "document": "在登录页点击忘记密码，用短信验证码重设密码。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}
+{"state": {"query": "忘记密码怎么登录", "document": "通过绑定邮箱找回密码后即可登录。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}
+{"state": {"query": "忘记密码怎么登录", "document": "登录后在个人中心修改昵称。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "怎么查快递", "document": "在订单详情中点击查看物流，跟踪包裹。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}
+{"state": {"query": "怎么查快递", "document": "下单时可以填写快递收货地址。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "如何申请退款", "document": "打开售后页面，选择退款并填写原因。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}
+{"state": {"query": "哪里下载发票", "document": "在订单的发票管理中下载电子发票。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}
+{"state": {"query": "如何申请退款", "document": "在订单的发票管理中下载电子发票。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}

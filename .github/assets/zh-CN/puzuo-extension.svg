@@ -2,49 +2,64 @@
   <title id="title">从 Python 文件引用自定义评分头</title>
   <desc id="description">my_head.py 用 COMPONENTS 声明 my-head，model.yaml 按公开名引用，同一项目组件目录可供多个模型使用。</desc>
   <style>
-    text { font-family: system-ui, "Segoe UI", "Noto Sans CJK SC", sans-serif; fill: #17302a; }
-    .muted { fill: #506760; }
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+    text:not([fill]):not(.muted) { fill: #151b27; }
+    .muted { fill: #506079; }
     .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
-    .wire { fill: none; stroke: #a0b8ae; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    .wire { fill: none; stroke: #7ea2ee; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
     #still:target .motion { display: none; }
     @media (prefers-reduced-motion: reduce) { .motion { display: none; } }
+    @media (prefers-color-scheme: dark) {
+      [fill="#2055d8"] { fill: #91b4ff; }
+      [stroke="#2055d8"] { stroke: #91b4ff; }
+      [fill="#f7f9fd"] { fill: #101621; }
+      [fill="#ffffff"] { fill: #192234; }
+      [stroke="#ffffff"] { stroke: #192234; }
+      [fill="#eaf1ff"] { fill: #162c53; }
+      [stroke="#dbe3f0"] { stroke: #364862; }
+      [stroke="#7ea2ee"] { stroke: #668bd4; }
+      [stroke="#7ea2ee"] { stroke: #9cb8f9; }
+      text:not([fill]):not(.muted) { fill: #eff4ff; }
+      text.muted { fill: #b4c2da; }
+      .wire { stroke: #668bd4; }
+    }
   </style>
-  <rect x="1" y="1" width="1198" height="204" rx="19" fill="#ffffff" stroke="#dfe9e4"/>
+  <rect x="1" y="1" width="1198" height="204" rx="18" fill="#f7f9fd" stroke="#dbe3f0"/>
 
   <!-- The highlighted component name is the same in source registration and YAML. -->
   <path class="wire" d="M318 103H376m-5-4 5 4-5 4"/>
   <path class="wire" d="M753 103H819m-5-4 5 4-5 4"/>
-  <rect x="42" y="39" width="276" height="128" rx="13" fill="#ffffff" stroke="#a5496a" stroke-opacity=".48"/>
-  <text x="63" y="71" font-size="18" font-weight="700" text-anchor="start">Python 文件</text>
-  <text x="63" y="105" font-size="14" font-weight="615" text-anchor="start" class="mono" style="fill:#a5496a">components/heads/my_head.py</text>
-  <text x="63" y="136" font-size="15" font-weight="500" text-anchor="start" class="mono muted">class MyHead:</text>
-  <rect x="382" y="28" width="371" height="150" rx="13" fill="#fdfafb" stroke="#a5496a" stroke-opacity=".48"/>
-  <text x="405" y="60" font-size="18" font-weight="700" text-anchor="start">公开组件名称</text>
-  <text x="405" y="95" font-size="15" font-weight="500" text-anchor="start" class="mono">COMPONENTS = {</text>
-  <text x="423" y="124" font-size="15" font-weight="640" text-anchor="start" class="mono" style="fill:#a5496a">&quot;my-head&quot;: MyHead</text>
-  <text x="405" y="150" font-size="15" font-weight="500" text-anchor="start" class="mono">}</text>
-  <rect x="825" y="38" width="330" height="130" rx="13" fill="#ffffff" stroke="#a0b8ae" stroke-opacity=".48"/>
-  <text x="848" y="71" font-size="17" font-weight="700" text-anchor="start" class="mono">model.yaml</text>
-  <text x="848" y="104" font-size="14" font-weight="500" text-anchor="start" class="mono muted">components: ../components</text>
-  <text x="848" y="135" font-size="16" font-weight="640" text-anchor="start" class="mono" style="fill:#a5496a">head: my-head</text>
-  <g class="motion" fill="#a5496a" opacity="0" aria-hidden="true">
+  <rect x="42" y="39" width="276" height="128" rx="13" fill="#ffffff" stroke="#2055d8" stroke-opacity=".48"/>
+  <text x="63" y="71" font-size="20" font-weight="700" text-anchor="start">Python 文件</text>
+  <text x="63" y="105" font-size="15" font-weight="615" text-anchor="start" class="mono" fill="#2055d8">components/heads/my_head.py</text>
+  <text x="63" y="136" font-size="17" font-weight="500" text-anchor="start" class="mono muted">class MyHead:</text>
+  <rect x="382" y="28" width="371" height="150" rx="13" fill="#eaf1ff" stroke="#2055d8" stroke-opacity=".48"/>
+  <text x="405" y="60" font-size="20" font-weight="700" text-anchor="start">公开组件名称</text>
+  <text x="405" y="95" font-size="17" font-weight="500" text-anchor="start" class="mono">COMPONENTS = {</text>
+  <text x="423" y="124" font-size="17" font-weight="640" text-anchor="start" class="mono" fill="#2055d8">&quot;my-head&quot;: MyHead</text>
+  <text x="405" y="150" font-size="17" font-weight="500" text-anchor="start" class="mono">}</text>
+  <rect x="825" y="38" width="330" height="130" rx="13" fill="#ffffff" stroke="#7ea2ee" stroke-opacity=".48"/>
+  <text x="848" y="71" font-size="19" font-weight="700" text-anchor="start" class="mono">model.yaml</text>
+  <text x="848" y="104" font-size="15" font-weight="500" text-anchor="start" class="mono muted">components: ../components</text>
+  <text x="848" y="135" font-size="18" font-weight="640" text-anchor="start" class="mono" fill="#2055d8">head: my-head</text>
+  <g class="motion" fill="#2055d8" opacity="0" aria-hidden="true">
     <ellipse cx="-5" rx="9.5" ry="3.5" fill-opacity=".24"/>
     <circle r="7.2" fill-opacity=".16"/>
     <circle r="4.3" stroke="#ffffff" stroke-width="1"/>
     <animateMotion path="M318 103H376" rotate="auto" begin="0.1s" dur="4.8s" keyPoints="0;1;1" keyTimes="0;0.1500;1" calcMode="linear" repeatCount="indefinite"/>
     <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.04;0.1250;0.1500;1" begin="0.1s" dur="4.8s" repeatCount="indefinite"/>
   </g>
-  <rect class="motion" x="380" y="26" width="375" height="154" rx="14" fill="none" stroke="#a5496a" stroke-width="1.8" opacity="0" aria-hidden="true">
+  <rect class="motion" x="380" y="26" width="375" height="154" rx="14" fill="none" stroke="#2055d8" stroke-width="1.8" opacity="0" aria-hidden="true">
     <animate attributeName="opacity" values="0;0;.68;.68;0;0" keyTimes="0;.15;.21;.27;.33;1" dur="4.8s" repeatCount="indefinite"/>
   </rect>
-  <g class="motion" fill="#a5496a" opacity="0" aria-hidden="true">
+  <g class="motion" fill="#2055d8" opacity="0" aria-hidden="true">
     <ellipse cx="-5" rx="9.5" ry="3.5" fill-opacity=".24"/>
     <circle r="7.2" fill-opacity=".16"/>
     <circle r="4.3" stroke="#ffffff" stroke-width="1"/>
     <animateMotion path="M753 103H819" rotate="auto" begin="1.47s" dur="4.8s" keyPoints="0;1;1" keyTimes="0;0.1583;1" calcMode="linear" repeatCount="indefinite"/>
     <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.04;0.1333;0.1583;1" begin="1.47s" dur="4.8s" repeatCount="indefinite"/>
   </g>
-  <rect class="motion" x="823" y="36" width="334" height="134" rx="14" fill="none" stroke="#a5496a" stroke-width="1.8" opacity="0" aria-hidden="true">
+  <rect class="motion" x="823" y="36" width="334" height="134" rx="14" fill="none" stroke="#2055d8" stroke-width="1.8" opacity="0" aria-hidden="true">
     <animate attributeName="opacity" values="0;0;.68;.68;0;0" keyTimes="0;.44;.49;.59;.71;1" dur="4.8s" repeatCount="indefinite"/>
   </rect>
 </svg>

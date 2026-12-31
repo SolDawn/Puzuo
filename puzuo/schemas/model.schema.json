@@ -9,7 +9,13 @@
       "type": "string",
       "pattern": "^(?!\\.{1,2}$)(?=.*\\S)[^/\\\\\\x00-\\x1F]+$"
     },
-    "question_layout": {"enum": ["independent", "joint"], "default": "independent"},
+    "question_layout": {
+      "enum": [
+        "independent",
+        "joint"
+      ],
+      "default": "independent"
+    },
     "backbone": {
       "type": "object",
       "additionalProperties": false,
@@ -24,20 +30,19 @@
             "blocks",
             "bidirectional"
           ]
+        },
+        "adapter": {
+          "$ref": "#/$defs/componentName"
         }
       }
     },
     "types": {
       "type": "array",
-      "minItems": 1,
-      "uniqueItems": true,
       "items": {
-        "enum": [
-          "noul",
-          "choice",
-          "score"
-        ]
-      }
+        "$ref": "#/$defs/componentName"
+      },
+      "minItems": 1,
+      "uniqueItems": true
     },
     "template": {
       "$ref": "#/$defs/componentName"
@@ -46,27 +51,67 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "syntax": {"const": "jinja"},
+        "syntax": {
+          "const": "jinja"
+        },
         "score_anchor": {
           "oneOf": [
-            {"type": ["string", "null"]},
-            {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}}
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
           ]
         },
-        "material_separator": {"type": ["string", "null"]},
+        "material_separator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "chat_system": {
           "oneOf": [
-            {"type": ["string", "null"]},
-            {"type": "object", "additionalProperties": {"type": ["string", "null"]}}
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           ]
         },
         "binary_text": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["false", "true"],
+          "required": [
+            "false",
+            "true"
+          ],
           "properties": {
-            "false": {"type": "string", "minLength": 1},
-            "true": {"type": "string", "minLength": 1}
+            "false": {
+              "type": "string",
+              "minLength": 1
+            },
+            "true": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         }
       }
@@ -78,29 +123,34 @@
       "$ref": "#/$defs/component"
     },
     "readout": {
-      "enum": ["question-mean", "question-last", "candidate-last", "question-anchor"]
+      "$ref": "#/$defs/componentName"
     },
     "data": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "train": {
-          "$ref": "#/$defs/optionalPath"
+          "$ref": "#/$defs/dataInput"
         },
         "validation": {
-          "$ref": "#/$defs/optionalPath"
+          "$ref": "#/$defs/dataInput"
         },
         "calibration": {
-          "$ref": "#/$defs/optionalPath"
+          "$ref": "#/$defs/dataInput"
         },
         "test": {
-          "$ref": "#/$defs/optionalPath"
+          "$ref": "#/$defs/dataInput"
         },
         "seed": {
           "type": [
             "integer",
             "null"
           ]
+        },
+        "preprocess_workers": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
         },
         "shuffle_choice": {
           "type": "boolean"
@@ -122,27 +172,126 @@
             "both"
           ]
         },
-        "snapshot_prepared": {"type": "boolean", "default": false},
+        "snapshot_prepared": {
+          "type": "boolean",
+          "default": false
+        },
         "max_prompt_tokens": {
           "type": "integer",
           "minimum": 1
+        },
+        "source": {
+          "$ref": "#/$defs/component"
+        },
+        "processors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/component"
+          }
+        },
+        "sampler": {
+          "$ref": "#/$defs/component"
+        },
+        "collator": {
+          "$ref": "#/$defs/component"
         }
       }
     },
     "training": {
       "type": "object",
-      "if": {"properties": {"trainable": {"const": "head"}}, "required": ["trainable"]},
-      "then": {"not": {"required": ["backbone_tuning"]}},
+      "if": {
+        "properties": {
+          "trainable": {
+            "const": "head"
+          }
+        },
+        "required": [
+          "trainable"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "backbone_tuning"
+          ]
+        }
+      },
       "allOf": [
-        {"if": {"required": ["parallelism"], "properties": {"parallelism": {"const": "fsdp"}}},
-         "then": {"required": ["backbone_tuning"], "properties": {"backbone_tuning": {"const": "full"}}}},
         {
-          "if": {"anyOf": [{"required": ["trainable"], "properties": {"trainable": {"const": "head"}}}, {"required": ["backbone_tuning"], "properties": {"backbone_tuning": {"const": "full"}}}]},
-          "then": {"not": {"anyOf": [{"required": ["lora_variant"]}, {"required": ["lora_init"]}, {"required": ["lora_scaling"]}, {"required": ["lora_plus_lr_ratio"]}]}}
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "trainable"
+                ],
+                "properties": {
+                  "trainable": {
+                    "const": "head"
+                  }
+                }
+              },
+              {
+                "required": [
+                  "backbone_tuning"
+                ],
+                "properties": {
+                  "backbone_tuning": {
+                    "const": "full"
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "lora_variant"
+                  ]
+                },
+                {
+                  "required": [
+                    "lora_init"
+                  ]
+                },
+                {
+                  "required": [
+                    "lora_scaling"
+                  ]
+                },
+                {
+                  "required": [
+                    "lora_plus_lr_ratio"
+                  ]
+                }
+              ]
+            }
+          }
         },
         {
-          "if": {"required": ["lora_variant"], "properties": {"lora_variant": {"const": "dora"}}},
-          "then": {"properties": {"lora_init": {"const": "default"}}, "not": {"required": ["lora_plus_lr_ratio"]}}
+          "if": {
+            "required": [
+              "lora_variant"
+            ],
+            "properties": {
+              "lora_variant": {
+                "const": "dora"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "lora_init": {
+                "const": "default"
+              }
+            },
+            "not": {
+              "required": [
+                "lora_plus_lr_ratio"
+              ]
+            }
+          }
         }
       ],
       "additionalProperties": false,
@@ -165,6 +314,11 @@
           "type": "number",
           "minimum": 0,
           "default": 0.0
+        },
+        "layer_decay": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
         },
         "cosine_schedule_steps": {
           "type": "integer",
@@ -206,11 +360,44 @@
           "type": "boolean",
           "default": true
         },
-        "trainable": {"enum": ["all", "backbone", "head"], "default": "all"},
-        "parallelism": {"enum": ["auto", "ddp", "fsdp"], "default": "auto"},
-        "backbone_tuning": {"enum": ["lora", "full"], "default": "lora"},
-        "backbone_lr": {"type": "number", "minimum": 0, "default": 0.00001},
-        "optimize_for": {"enum": ["speed", "balanced", "memory"]},
+        "trainable": {
+          "enum": [
+            "all",
+            "backbone",
+            "head"
+          ],
+          "default": "all"
+        },
+        "parallelism": {
+          "enum": [
+            "auto",
+            "ddp",
+            "fsdp",
+            "deepspeed"
+          ],
+          "default": "auto"
+        },
+        "backbone_tuning": {
+          "enum": [
+            "lora",
+            "full"
+          ],
+          "default": "lora"
+        },
+        "backbone_lr": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1e-05
+        },
+        "optimize_for": {
+          "enum": [
+            "memory",
+            "balanced",
+            "speed",
+            "quality",
+            "stable"
+          ]
+        },
         "head_lr": {
           "type": "number",
           "minimum": 0,
@@ -225,10 +412,29 @@
           "minimum": 1,
           "default": 1
         },
-        "lora_variant": {"enum": ["standard", "dora"], "default": "standard"},
-        "lora_init": {"type": "string", "pattern": "^(default|pissa(_niter_[1-9][0-9]*)?)$", "default": "default"},
-        "lora_scaling": {"enum": ["standard", "rslora"], "default": "standard"},
-        "lora_plus_lr_ratio": {"type": "number", "exclusiveMinimum": 0},
+        "lora_variant": {
+          "enum": [
+            "standard",
+            "dora"
+          ],
+          "default": "standard"
+        },
+        "lora_init": {
+          "type": "string",
+          "pattern": "^(default|pissa(_niter_[1-9][0-9]*)?)$",
+          "default": "default"
+        },
+        "lora_scaling": {
+          "enum": [
+            "standard",
+            "rslora"
+          ],
+          "default": "standard"
+        },
+        "lora_plus_lr_ratio": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
         "lora_alpha": {
           "type": "integer",
           "minimum": 1,
@@ -267,7 +473,10 @@
           "minimum": 1,
           "default": null
         },
-        "export_include_component_code": {"type": "boolean", "default": false},
+        "export_include_component_code": {
+          "type": "boolean",
+          "default": false
+        },
         "export_on_finish": {
           "type": "boolean",
           "default": false
@@ -275,11 +484,23 @@
         "task_weights": {
           "description": "Relative training loss multipliers by original question type. Omitted types use 1.",
           "type": "object",
-          "additionalProperties": false,
+          "additionalProperties": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
           "properties": {
-            "noul": {"type": "number", "exclusiveMinimum": 0},
-            "choice": {"type": "number", "exclusiveMinimum": 0},
-            "score": {"type": "number", "exclusiveMinimum": 0}
+            "noul": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "choice": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "score": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
           }
         },
         "ordinal_loss_weight": {
@@ -294,6 +515,51 @@
           ],
           "minimum": 1,
           "default": 500
+        },
+        "best_model": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "metric": {
+              "type": "string",
+              "pattern": "^([a-zA-Z0-9_-]+[.])?[a-zA-Z0-9_-]+$",
+              "default": "accuracy"
+            },
+            "mode": {
+              "enum": [
+                "min",
+                "max"
+              ]
+            },
+            "weights": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/componentName"
+              },
+              "additionalProperties": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        },
+        "early_stopping": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "patience"
+          ],
+          "properties": {
+            "patience": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "min_delta": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
         },
         "save_total_limit": {
           "type": "integer",
@@ -317,6 +583,192 @@
           "type": "number",
           "minimum": 0,
           "default": 0.01
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oom_retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "schedule_name": {
+          "$ref": "#/$defs/componentName"
+        },
+        "cpu_offload": {
+          "type": "boolean"
+        },
+        "zero_stage": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3
+          ]
+        },
+        "strategy": {
+          "const": "auto"
+        },
+        "objective": {
+          "enum": [
+            "memory",
+            "balanced",
+            "speed",
+            "quality",
+            "stable"
+          ]
+        },
+        "memory_utilization": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1
+        },
+        "plan_steps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "plan_trials": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "ema_decay": {
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 1
+        },
+        "swa_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "bucket_window": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "prefetch_factor": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "diagnostics": {
+          "type": "boolean"
+        },
+        "compile": {
+          "type": "boolean"
+        },
+        "multi_task": {
+          "enum": [
+            "static",
+            "pcgrad",
+            "gradnorm",
+            "uncertainty"
+          ]
+        },
+        "parameter_groups": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "trainable": {
+                "type": "boolean"
+              },
+              "learning_rate": {
+                "type": "number",
+                "minimum": 0
+              },
+              "weight_decay": {
+                "type": "number",
+                "minimum": 0
+              },
+              "start_step": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_step": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "export_verify": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "split": {
+                  "enum": [
+                    "validation",
+                    "test"
+                  ]
+                },
+                "min_agreement": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "max_prediction_drift": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "max_probability_drift": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "max_f1_drop": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            }
+          ]
+        },
+        "export_bundle": {
+          "type": "boolean"
+        },
+        "export_precision": {
+          "enum": [
+            "fp32",
+            "bf16",
+            "fp16",
+            "int8",
+            "int4",
+            "gptq",
+            "awq"
+          ]
+        },
+        "export_dynamic_axes": {
+          "type": "boolean"
+        },
+        "export_exclude": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "export_average": {
+          "type": "string",
+          "pattern": "^(ema|swa|last:([2-9]|[1-9][0-9]+))$"
+        },
+        "export_target": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
+        },
+        "export_sequence_length": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -334,6 +786,451 @@
     },
     "output": {
       "$ref": "#/$defs/path"
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/componentName"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "extends": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(==[A-Za-z0-9._+!-]+)?$"
+      }
+    },
+    "optimizer": {
+      "$ref": "#/$defs/component"
+    },
+    "scheduler": {
+      "$ref": "#/$defs/component"
+    },
+    "tuner": {
+      "$ref": "#/$defs/component"
+    },
+    "loss": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/component"
+        },
+        {
+          "$ref": "#/$defs/lossList"
+        }
+      ]
+    },
+    "losses": {
+      "$ref": "#/$defs/lossList"
+    },
+    "calibration": {
+      "$ref": "#/$defs/component"
+    },
+    "packing": {
+      "$ref": "#/$defs/component"
+    },
+    "backend": {
+      "$ref": "#/$defs/component"
+    },
+    "attention": {
+      "$ref": "#/$defs/component"
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/component"
+      }
+    },
+    "callbacks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/component"
+      }
+    },
+    "export": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/component"
+        },
+        "cache": {
+          "$ref": "#/$defs/component"
+        },
+        "runtime": {
+          "$ref": "#/$defs/component"
+        },
+        "quantization": {
+          "$ref": "#/$defs/component"
+        },
+        "on_finish": {
+          "type": "boolean"
+        },
+        "include_component_code": {
+          "type": "boolean"
+        },
+        "bundle": {
+          "type": "boolean"
+        },
+        "average": {
+          "type": "string",
+          "pattern": "^(ema|swa|last:([2-9]|[1-9][0-9]+))$"
+        },
+        "precision": {
+          "enum": [
+            "fp32",
+            "bf16",
+            "fp16",
+            "int8",
+            "int4",
+            "gptq",
+            "awq"
+          ]
+        },
+        "dynamic_axes": {
+          "type": "boolean"
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "verify": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "split": {
+                  "enum": [
+                    "validation",
+                    "test"
+                  ]
+                },
+                "min_agreement": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "max_prediction_drift": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "max_probability_drift": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "max_f1_drop": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            }
+          ]
+        },
+        "sequence_length": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "distributed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "devices": {
+          "oneOf": [
+            {
+              "const": "auto"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "strategy": {
+          "enum": [
+            "auto",
+            "ddp",
+            "fsdp",
+            "deepspeed"
+          ]
+        },
+        "cpu_offload": {
+          "type": "boolean"
+        },
+        "zero_stage": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+              },
+              "source": {
+                "type": "string",
+                "pattern": "^(prompt|state|question|instructions|state\\.[^.\\s]+)$"
+              },
+              "encoder": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              },
+              "transform": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              },
+              "context": {
+                "enum": [
+                  "prompt"
+                ]
+              },
+              "checkpoint": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "source"
+            ]
+          },
+          "minItems": 1
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+              },
+              "block": {
+                "$ref": "#/$defs/component"
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "repeat": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 128
+              },
+              "tie": {
+                "type": "boolean"
+              },
+              "share": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+              }
+            },
+            "required": [
+              "id",
+              "from"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "block"
+                ]
+              },
+              {
+                "required": [
+                  "share"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "block"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "tie"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "repeat"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "minItems": 1
+        },
+        "output": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+        }
+      },
+      "required": [
+        "inputs",
+        "nodes",
+        "output"
+      ]
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "fusion": {
+          "$ref": "#/$defs/component"
+        },
+        "backbones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/path"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "decoder": {
+      "$ref": "#/$defs/component"
+    },
+    "projector": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/component"
+          },
+          {
+            "type": "object",
+            "required": [
+              "share"
+            ],
+            "properties": {
+              "share": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    "heads": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/component"
+      }
+    },
+    "task_losses": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/component"
+          },
+          {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/component"
+            }
+          }
+        ]
+      }
+    },
+    "distillation": {
+      "$ref": "#/$defs/component"
     }
   },
   "$defs": {
@@ -347,6 +1244,60 @@
       "minLength": 1,
       "pattern": "\\S"
     },
+    "dataInput": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/optionalPath"
+        },
+        {
+          "type": "object",
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/$defs/component"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/path"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source": {
+                    "$ref": "#/$defs/component"
+                  },
+                  "weight": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      ]
+    },
     "optionalPath": {
       "anyOf": [
         {
@@ -357,6 +1308,13 @@
         }
       ]
     },
+    "lossList": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/component"
+      }
+    },
     "component": {
       "oneOf": [
         {
@@ -364,7 +1322,7 @@
         },
         {
           "type": "object",
-          "additionalProperties": false,
+          "additionalProperties": true,
           "properties": {
             "name": {
               "$ref": "#/$defs/componentName"
@@ -390,5 +1348,11 @@
         }
       ]
     }
+  },
+  "not": {
+    "required": [
+      "types",
+      "tasks"
+    ]
   }
 }

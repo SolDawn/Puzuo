@@ -1,8 +1,8 @@
 # Command Manual
 
-[README](../../README.md) · [Guide](guide.md) · [Configuration Reference](reference.md) · [Command Manual](commands.md) · [Components & Extensions](components.md) · [Artifacts & Deployment](artifacts.md)
+[Documentation](README.md) · [Recipes](../../recipes/README.md) · [Component catalog](catalog.md) · [Configuration](reference.md) · [简体中文](../zh/commands.md)
 
-Syntax, arguments, output, exit codes, and troubleshooting for the `puzuo` commands. This page doubles as a lookup manual.
+This guide covers common commands and outputs. Use `puzuo --help` for the full list and `puzuo export --help` for the options of a single command.
 
 ---
 
@@ -10,14 +10,17 @@ Syntax, arguments, output, exit codes, and troubleshooting for the `puzuo` comma
 
 - [General conventions](#general-conventions)
 - [Command overview](#command-overview)
+- [`init` · build a recipe interactively](#init--build-a-recipe-interactively)
 - [`components` · manage project components](#components--manage-project-components)
 - [`inspect` · raw-data health check](#inspect--raw-data-health-check)
+- [`plan` · inspect the execution plan](#plan--inspect-the-execution-plan)
 - [`check` · validate recipes and preview prompts](#check--validate-recipes-and-preview-prompts)
+- [`analyze` · `profile` · `tune`](#analyze--profile--tune)
 - [`train` · training](#train--training)
 - [`runs`](#runs)
 - [`cache`](#cache)
 - [`evaluate` · evaluation and temperature calibration](#evaluate--evaluation-and-temperature-calibration)
-- [`export` · merged export](#export--merged-export)
+- [`export` · export and verification](#export--export-and-verification)
 - [`infer` · local inference](#infer--local-inference)
 - [Exit codes and error conventions](#exit-codes-and-error-conventions)
 
@@ -47,10 +50,10 @@ For Puzuo development, use `pip install -e '.[dev]'` to include the build and co
 `check --json` writes human-readable progress to **stderr** and the machine-readable report to **stdout**, so redirection is safe:
 
 ```bash
-puzuo check ./recipes/order-review/model.yaml --json > report.json
+puzuo check ./recipes/review/model.yaml --json > report.json
 ```
 
-`inspect`, `evaluate`, and `infer` print JSON to stdout. For `inspect` and `evaluate`, `--output FILE` also saves a copy.
+`evaluate` shows a metrics table on a terminal. Use `--json`, a pipe or redirection to get the full JSON report on stdout. `inspect` and `infer` always print JSON. Both `inspect` and `evaluate` support `--output FILE` to save a report. Set `NO_COLOR=1` to disable terminal colors.
 
 ### Windows PowerShell
 
@@ -62,43 +65,88 @@ The line-continuation character is a backtick `` ` ``, not a backslash. All exam
 
 | Command | One-liner | Needs weights | Needs GPU |
 | --- | --- | --- | --- |
+| `init` | Choose compatible components and save a checked recipe | Yes | No |
 | `components` | Browse, validate, sync, and create component directories | No | No |
+| `extract-embeddings` | [Extract a local vocabulary table and tokenizer](networks.md) | Yes | No |
 | `inspect` | Label-distribution and duplicate statistics for raw JSONL | No | No |
+| `data` | Inspect, render, split and convert datasets | No | No |
+| `plan` | Resolve components, options and execution paths | Config and tokenizer | No |
+| `analyze` | Inspect data, parameters, shapes and resource estimates | Config and tokenizer | No |
+| `config` | Resolve, compare or inspect recipe schemas | No | No |
+| `profile`, `tune` | Measure and compare short training runs | Yes | Recommended |
+| `doctor` | Inspect environment, devices, components and storage | No | No |
 | `check` | Validate component compatibility; preview real prompts and scoring positions | Yes | No |
 | `train` | Train the selected parameters | Yes | Recommended |
 | `runs list/show` | Discover runs and inspect saved artifacts | No | No |
+| `runs tag/compare/report` | Annotate, compare and export run reports | No | No |
+| `sweep` | Plan, schedule and rank trials | For execution | Optional |
+| `dashboard` | Start the web workbench | For model operations | Optional |
+| `models` | Register and inspect versioned local deployment copies | No (uses the export directory) | No |
+| `serve` | Serve a local model with bounded dynamic batching | No (uses the export directory) | No |
+| `errors` | Filter predictions and compare errors across models | No | No |
 | `cache size/prune` | Measure or clean the local cache | No | No |
 | `evaluate` | Compute metrics, fit temperatures, export predictions | Yes | Recommended |
-| `export` | Merge weights into a self-contained deployment directory | Yes | No |
+| `export` | Export a model or adapter with optional checks and packaging | Yes | No |
 | `infer` | Run one request against a merged model | No (uses the merged directory) | No |
 
 For a first run, use the bundled `recipes/example/model.yaml` after downloading the checkpoint in the [quick start](../../README.md#quick-start). Run these commands from the repository root.
 
 ```
-check → train → export → infer
+check → train → evaluate → export → infer
 ```
 
-Optional steps include `inspect` for label statistics, and `evaluate` to measure a checkpoint. Training prepares its own data.
+Optional steps include `inspect` for label statistics, and `evaluate` to measure a checkpoint. Training prepares its own data. `data`, `config`, `doctor`, `models` and `serve` are introduced in [platform.md](platform.md).
+
+---
+
+## `init` · build a recipe interactively
+
+```bash
+puzuo init
+# Or specify the destination directory
+puzuo init recipes/review
+puzuo train recipes/review/model.yaml
+```
+
+1. Choose a recipe directory. The default is `recipes/my-model`. Its last directory name becomes the model name. An existing `model.yaml` is never overwritten.
+2. Select a checkpoint under `weights/` or enter a local directory containing the config, tokenizer and unquantized weights. The wizard does not download models. The wizard checks the tokenizer’s chat template, scoring tokens and offset support. It explains any exclusions under `Unavailable`.
+3. Enter the training JSONL and optionally a validation JSONL. Input paths are relative to the working directory. The saved paths are relative to the recipe directory.
+4. The wizard scans both splits for question types and maximum option counts. You can enable additional types. Each choice narrows the remaining templates, readouts, scoring heads, attention modes and answer codes. Each step lists available options and explains unavailable ones. Only available options accept a number or name. Confirm with Enter even when there is just one choice.
+5. Review the YAML and component directory. Type `y` to run the same preflight as `puzuo check`. This executes selected Python components, so use a trusted project. The wizard saves the file only when checks pass. It sets one training epoch. You can revise your choices if a check fails.
+
+Use ↑ ↓ and Enter in an interactive terminal, or type a number or component name. Tab completes paths. Type `b` to revisit the previous manual choice or `q` to cancel. Enter at the final confirmation cancels. Prompts go to stderr. On success, stdout contains only the absolute path of the new file.
+
+For example, with only `choice` questions, choosing `independent` and `candidate-last` allows `linear`, `candidate-linear`, `candidate-mlp` and `candidate-set`. The wizard lists `mlp` under `Unavailable` because it needs one vector per question. Confirm `causal` at the next step. If validation also includes `score`, the readout step explains why `candidate-last` is unavailable.
+
+Named components whose declarations cannot be resolved appear under `Unavailable`. Run `puzuo components check` to investigate missing entries. The separate `puzuo components init` command copies component files and is optional.
 
 ---
 
 ## `components` · manage project components
 
-These offline commands manage heads, templates and answer-code tables.
+The component CLI manages all 31 groups.
 
 ```bash
 puzuo components --help
+puzuo components packs --json
+puzuo components docs --lang en
+puzuo config schema > model.schema.json
+puzuo doctor --verify-cache
 ```
+
+### Sharing a pack
+
+Run `puzuo components pack examples/component-pack --output dist` to build a wheel. Use `puzuo components inspect PACK.whl --json` to check declarations and obtain source pins without importing the plugin. Install a trusted wheel offline with `puzuo components install PACK.whl --sha256 EXPECTED_DIGEST`. See the [pack walkthrough](../../examples/component-pack/README.md).
 
 ### Project root
 
-The component commands use the project root’s `components/`. When that directory is absent, `list` and `check` show the bundled set, and `new` initializes a full project copy. [Project root lookup](components.md#project-root)
+The component commands use the project root’s `components/`. When that directory is absent, `list`, `show`, `compatible` and `check` use the bundled set, and `new` initializes a full project copy. [Project root lookup](components.md#project-root)
 
 `list` and `check` print the selected directory to stderr and send the `--json` result to stdout.
 
 ### `components list`
 
-The listing includes framework question types and backbone attention modes, followed by selectable components. Use `--kind types`, `--kind backbones` or `--kind readouts` to filter framework support. In JSON these rows have `source: "core"`.
+`components list --json` shows sources, parameters, capabilities and status. Filter with `--kind backbones`, `--kind tasks` or `--kind losses`.
 
 ```bash
 puzuo components list --kind backbones
@@ -107,10 +155,37 @@ puzuo components list --kind heads --json
 
 | Argument | Description |
 | --- | --- |
-| `--kind` | `heads`/`labels`/`readouts`/`templates`/`types`/`backbones` |
+| `--kind` | Group such as `heads`, `losses` or `backbones`. See `puzuo components list --help` |
 | `--json` | Output a JSON array |
 
-Component rows show group, registered name, interface version and path. Files that fail to parse are shown as `[invalid]` with the error reason attached.
+Rows show the group, registered name, purpose and, when available, interface version and path. Files that fail to parse are shown as `[invalid]` with the error reason attached.
+
+### `components show` · `components compatible`
+
+```bash
+puzuo components show candidate-last
+puzuo components show heads/ordinal --json
+puzuo components compatible --readout candidate-last --backbone qwen3
+puzuo components compatible --layout joint --type choice --type score
+puzuo components compatible --shared-prefix --attention prefix --json
+```
+
+Use `show NAME` to see a component’s purpose, limits, compatible choices and a YAML fragment. For ambiguous names use `show heads/linear` or `show linear --kind heads`.
+
+Use `compatible` to fix one or more choices. The `--json` output lists valid options in `compatible` and reasons for excluded options by group and name in `unavailable`. Each result can participate in at least one complete combination with the selected constraints. Add more flags to narrow the results. For example, `candidate-last` works with both `linear` and `candidate-linear`. The former learns separate weights by position. The latter shares weights across candidates.
+
+| Argument | Meaning |
+| --- | --- |
+| `--readout`, `--head`, `--template`, `--labels` | Registered name in the corresponding group |
+| `--type` | Repeat for a combination that supports all specified question types together |
+| `--backbone` | Checkpoint `model_type`. Use `backbone.path` in the actual recipe |
+| `--layout`, `--attention` | Fix `question_layout` and `backbone.attention` |
+| `--shared-prefix` | Require support for shared-prefix training |
+| `--json` | Print a machine-readable report |
+
+No match exits with code `2`. The `conflicts` list explains why. Each entry in `diagnostics` identifies the rule, related fields and missing capabilities. For a successful match, `example` illustrates one valid combination.
+
+Both commands perform static discovery without loading weights or executing project Python. Implementations that cannot be resolved statically appear in `issues`. Merge the example into your recipe, keeping your checkpoint path, data paths and unrelated settings. Run `puzuo check MODEL.yaml` to verify the checkpoint, tokenizer, options and data.
 
 ### `components check`
 
@@ -142,8 +217,8 @@ Three-way comparison: **current local content** vs **local baseline** vs **the b
 
 ```
 Component directory: /path/to/components
-Recorded release: 0.1.0
-Bundled release: 0.1.0
+Recorded release: 1.0.0
+Bundled release: 1.0.0
 renamed-local        heads/old.py -> heads/new.py (my-head)
 modified-locally     heads/mlp.py
 removed-in-bundle    heads/legacy.py
@@ -204,7 +279,7 @@ Starting boilerplate per kind:
 
 Prints the file path and how to select the component in `model.yaml`.
 
-From the project root, run `puzuo components new template my-prompt` and set `template: my-prompt` in `recipes/order-review/model.yaml`. You can create a single component directly.
+From the project root, run `puzuo components new template my-prompt` and set `template: my-prompt` in `recipes/review/model.yaml`. You can create a single component directly.
 
 For a joint template, run `puzuo components new template my-joint --layout joint`. It creates `components/templates/joint/my-joint.jinja`. Select it with `question_layout: joint` and `template: my-joint`.
 
@@ -213,7 +288,7 @@ For a joint template, run `puzuo components new template my-joint --layout joint
 ## `inspect` · raw-data health check
 
 ```bash
-puzuo inspect ./recipes/order-review --output reports/data.json
+puzuo inspect ./recipes/review --output reports/data.json
 puzuo inspect --train data/order/train.jsonl --validation data/order/validation.jsonl
 ```
 
@@ -276,12 +351,25 @@ Each issue type lists at most 5 examples; `count` is the total.
 
 ---
 
+## `plan` · inspect the execution plan
+
+```bash
+puzuo plan recipes/example/model.yaml
+puzuo plan recipes/example/model.yaml --set tuner=norm --set backend=sdpa --json
+```
+
+Inspect resolved implementations, trainable parameters and runtime choices before starting a job. Run this command only in a trusted project. It executes selected plugins and reads the local model configuration and tokenizer. It skips weight tensors and training records. Assembly conflicts return exit code 2.
+
+With `--json`, inspect `execution.parts` for origins, options, dependency versions and code hashes. `execution.fingerprint` identifies the resolved configuration and implementations. Use `check` to validate data and `analyze` to estimate resources. See [execution plans and component lifecycles](platform.md#execution-plans-and-component-lifecycles).
+
+---
+
 ## `check` · validate recipes and preview prompts
 
 ```bash
-puzuo check ./recipes/order-review/model.yaml
-puzuo check ./recipes/order-review/model.yaml --sample ./request.json --json
-puzuo check ./recipes/order-review/model.yaml --split validation --line 37
+puzuo check ./recipes/review/model.yaml
+puzuo check ./recipes/review/model.yaml --sample ./request.json --json
+puzuo check ./recipes/review/model.yaml --split validation --line 37
 ```
 
 | Argument | Description |
@@ -316,9 +404,9 @@ The default training check verifies LoRA injection when selected and passes synt
 {"state": "...", "questions": {...}, "targets": {"needs_review": true}}
 ```
 
-The default `--scope train` scans every configured split and checks training-data constraints, head shapes and applicable LoRA targets. The preview displays up to three training records. Use `--scope recipe` for the recipe, backbone configuration and tokenizer, `--scope data` to render all configured splits, or `--sample request.json` to validate a deployment request before supplying training data. The `coverage` field reports the scope, scanned records, views and shape checks.
+The default `--scope train` scans every configured split and checks training-data constraints, head shapes and applicable LoRA targets. The terminal shows token counts and scoring positions for up to three training records. Use `--split train --line N` to see one full prompt. Use `--scope recipe` for the recipe, backbone configuration and tokenizer, `--scope data` to render all configured splits, or `--sample request.json` to validate a deployment request before supplying training data. The `coverage` field reports the scope, scanned records, views and shape checks.
 
-In a joint preview, the terminal shows each input chunk and its token count once. Each question below it lists its anchor position and the mapping from answer code to option key and description.
+For joint layouts with `--scope data`, `--sample` or `--split`, the terminal shows each input chunk and its token count once. Each question below it lists its anchor position and the mapping from answer code to option key and description.
 
 ### Output
 
@@ -327,20 +415,24 @@ The preview reports the resolved attention mode and scoring positions. BERT defa
 Human-readable output without `--json`:
 
 ```
-order-review  /path/to/recipes/order-review
-output             /path/to/outputs/order-review
-components  /path/to/project/components
-backbone  /path/to/weights/Qwen3-0.6B  (qwen3)
-attention causal
-tasks     noul, choice, score
-...
-readouts/question-mean        core (default)
-heads/linear                   component (default)
-...
-Sample 1, question needs_review (287 tokens)
-<fully rendered prompt>
-mean_range           [0, 287]
-options              {"1": "no", "2": "yes"}
+Puzuo  /  Check  /  review
+  Result        Passed  |  scope train  |  model shapes verified
+  Recipe        recipes/review/model.yaml
+  Output        outputs/review
+  Backbone      weights/Qwen3-0.6B  |  qwen3
+  Layout        independent  |  causal
+  Tasks         noul, choice, score
+
+Components
+  Component               Origin     Selection
+  heads/linear            component  default
+  readouts/question-mean  core       default
+  ...
+
+Training preview
+  Sample  Question      Tokens  Readout
+       1  needs_review      60  mean [0, 60)
+  ...
 ```
 
 Key fields of the JSON report:
@@ -348,9 +440,7 @@ Key fields of the JSON report:
 | Field | Content |
 | --- | --- |
 | `ok` | Whether everything passed |
-| `conflicts` | Array of conflicts; each entry has `code`, `component`, `message`, `missing` |
-| `alternatives` | YAML edits verified with the same check scope and inputs. Apply one suggestion to the corresponding fields of the recipe, preserving sibling fields. The list is empty if no suggestion passes |
-| `coverage.alternative_verification` | When replay discards suggestions, records how many were skipped and counts their final conflict codes. Only edits that pass replay appear in `alternatives` |
+| `conflicts` | Each entry includes `code`, `component`, `message` and `missing`. Optional `fields` lists related recipe paths such as `head` and `readout` |
 | `resolved` | The actually resolved base, profile, attention, readout, head, tasks |
 | `capabilities` | `provides` / `requires` capability lists and interface versions for each of the five component kinds |
 | `component_sources` | Public name, source and explicit/default selection for each component |
@@ -367,18 +457,40 @@ Exactly one of the scoring-position fields appears, depending on the readout typ
 | `candidate_positions` | Per-candidate readouts | Each option key → scoring-token position |
 | `material_end` | `prefix`/`blocks` | Token length at the material boundary |
 
+### Diagnosing assembly conflicts
+
+`check` and preflight for new training runs print diagnostics to stderr. Even on failure, `check --json` keeps the full report on stdout. The code in brackets identifies the rule.
+
+- `line N` marks the YAML key. `default` denotes an implicit value and `not set` an absent setting. Command-line overrides show the flag name, such as `--eval-steps`.
+- `Needs` lists missing capabilities. Compare each component’s `requires` and `provides` in the JSON `capabilities` section.
+- Checks evaluate only the current recipe with your explicit overrides. Use `puzuo components compatible` to review choices and restrictions, then edit the recipe and check again.
+
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Everything passed |
-| `2` | Conflicts exist; conflicts and alternatives are printed to stderr |
+| `2` | Conflicts found. Stderr shows the reasons and related fields |
 
 In CI, just use the exit code:
 
 ```bash
-puzuo check ./recipes/order-review/model.yaml || exit 1
+puzuo check ./recipes/review/model.yaml || exit 1
 ```
+
+---
+
+## `analyze` · `profile` · `tune`
+
+```bash
+puzuo analyze recipes/assembly/model.yaml --json
+puzuo profile recipes/example/model.yaml --steps 3
+puzuo tune recipes/example/model.yaml --lr-find head_lr --trials 5
+```
+
+`analyze` estimates model size and memory use. Its `quality` section flags duplicates, split overlap and label conflicts. `profile` runs a short training job. `tune` compares candidates. Use `--lr-find` with `head_lr`, `lora_lr` or `backbone_lr`. All three commands accept `--device`, `--set` and `--json`.
+
+Tuning defaults to speed. Other `--objective` choices are `balanced`, `memory`, `stable` and `quality`. Use short-run loss to screen candidates, then select a model on independent validation data. [Automatic planning and recovery](training-export.md#planning-and-recovery)
 
 ---
 
@@ -388,10 +500,10 @@ Training prepares the cache automatically. Progress goes to stderr. On success s
 
 The first run hashes every backbone weight shard and index file. Later runs using the same checkpoint directory reuse those SHA-256 hashes and read only new or changed files to compute their hashes. Clearing the `verified-weights` cache makes the next new run hash all weights again. Each run keeps its own weight fingerprints.
 
-An interactive terminal shows a progress bar. Redirected output follows `training.logging_steps`. Each version keeps a text log in `logs/train.log` and structured metrics in `logs/metrics.jsonl`.
+Training refreshes two lines on a terminal. Redirected stderr retains the plan, validation results, checkpoint notices and final summary. `training.logging_steps` controls how often steps are recorded in [logs, metrics and events](artifacts.md).
 
 ```bash
-puzuo train ./recipes/order-review/model.yaml
+puzuo train ./recipes/review/model.yaml
 ```
 
 | Argument | Default | Description |
@@ -407,16 +519,16 @@ Command-line overrides apply to this run. You can reuse the original recipe for 
 
 ### Versioned runs
 
-Each training run creates a new version directory under `<output>/vN/`; `N` increments automatically and **old versions are never overwritten**. The terminal prints the absolute path of this directory when the version is created. Use it for the subsequent `evaluate` and `export`:
+Each training run creates a new version directory under `<output>/vN/`; `N` increments automatically and **old versions are never overwritten**. On success stdout contains only the absolute directory path. Use it for `evaluate` and `export`.
 
 ```
-Run directory: /path/to/outputs/order-review/v3
+/path/to/outputs/review/v3
 ```
 
 ### Resuming from a checkpoint
 
 ```bash
-puzuo train --resume outputs/order-review/v3 --max-steps 400
+puzuo train --resume outputs/review/v3 --max-steps 400
 ```
 
 The run supplies all recorded data splits. If the backbone weights moved, point `--base DIR` at their new location. Supplying a model YAML also verifies that recipe against the run. Both forms create a new version.
@@ -425,10 +537,11 @@ The run supplies all recorded data splits. If the backbone weights moved, point 
 
 ### Distributed training
 
-Launch multi-GPU training with `torchrun`. Full tuning defaults to FSDP2. LoRA and head-only training use DDP. Use the same launch and GPU count with `train --resume` to continue.
+Use `--gpus 0,1` to select visible devices or `--gpus auto` for all of them. Direct `torchrun` launches also work. Full tuning prefers FSDP2. LoRA and head-only tuning default to DDP. Preserve the strategy and world size on resume. See [distributed training](assembly.md) for multi-host, offload and ZeRO examples.
 
 ```bash
-torchrun --nproc_per_node=2 -m puzuo train ./recipes/order-review/model.yaml
+puzuo train recipes/assembly/model.yaml --gpus 0,1 --save-steps 1 --max-restarts 1
+torchrun --nproc_per_node=2 -m puzuo train ./recipes/review/model.yaml
 ```
 
 ### Common errors
@@ -437,7 +550,7 @@ torchrun --nproc_per_node=2 -m puzuo train ./recipes/order-review/model.yaml
 | --- | --- |
 | `backbone.path is required` | The weight path in the yaml is still `null` |
 | `training.eval_steps requires data.validation` | An eval interval is enabled but no validation split is configured |
-| `... readout does not support shared-prefix training` | `question-anchor`/`candidate-last` do not support packed |
+| `... readout does not support shared-prefix training` | For independent questions, use `question-mean` or `question-last` to share prefixes |
 | `resume definition differs in: component_code` | Component source code changed |
 | CUDA out of memory | Lower `batch_size`, enable `gradient_checkpointing`, lower `max_prompt_tokens`, enable `bf16_autocast` |
 
@@ -445,15 +558,19 @@ torchrun --nproc_per_node=2 -m puzuo train ./recipes/order-review/model.yaml
 
 ## `runs`
 
+Use `train --resume RUN --best`, `evaluate RUN --best` or `export RUN --best` to select the best validation checkpoint. See [experiments and workbench](workbench.md) for tags, filters, comparisons, reports, `sweep` and `dashboard`.
+
 ```bash
 puzuo runs list
 puzuo runs list ./outputs --json
-puzuo runs show outputs/order-review/v3
+puzuo runs show outputs/review/v3
 ```
 
 Search from the working directory by default, or pass a project or output directory. Results include each run with a `run.yaml` snapshot, its latest saved optimizer step, whether the latest checkpoint contains the files for resume, the default deployment directory `export/`, and saved evaluation reports. Resume also checks inputs and environment when it actually loads the checkpoint. Reports can be discovered in the run root and under `reports/`. For other `evaluate --output` destinations Puzuo records the path when the run directory is writable. Output printed only to stdout has no report file.
 
-`runs show` reads the latest logged optimizer step, loss and throughput from `logs/metrics.jsonl`. It includes the logical size of each prepared view and the most recently saved evaluation, ordered by the report’s UTC `saved_at` time. Its checkpoint step may differ from the latest training step. For each split and question type it shows question count, accuracy and the temperature actually applied. For `score` it also shows expected-level MAE. Save a report with `puzuo evaluate outputs/order-review/v3 --output outputs/order-review/v3/reports/validation.json` to make it available here.
+`runs show` reads the latest logged optimizer step, loss and throughput from `logs/metrics.jsonl`. It includes the logical size of each prepared view and the most recently saved evaluation, ordered by the report’s UTC `saved_at` time. Its checkpoint step may differ from the latest training step. For each split and question type it shows question count, accuracy and the temperature actually applied. For `score` it also shows expected-level MAE. Save a report with `puzuo evaluate outputs/review/v3 --output outputs/review/v3/reports/validation.json` to make it available here.
+
+`Running` means the local owner process is present. Terminal states include `Completed`, `Paused`, `Failed` and `Interrupted`. Without a final event or confirmed live process, the status is `Unfinished`.
 
 ## `cache`
 
@@ -470,12 +587,12 @@ Size shows published entries and their logical file sizes under `prepared`, `fea
 ## `evaluate` · evaluation and temperature calibration
 
 ```bash
-puzuo evaluate ./outputs/order-review/v3 --split test --device cuda:0 \
+puzuo evaluate ./outputs/review/v3 --split test --device cuda:0 \
   --predictions ./reports/test-predictions.jsonl
-puzuo evaluate outputs/order-review/v3 --data new.jsonl
-puzuo evaluate outputs/order-review/v3 --split validation,test --predictions "reports/{split}.jsonl"
-puzuo evaluate outputs/order-review/v3/export --data data/example/validation.jsonl \
-  --compare outputs/order-review/v3/export-int8
+puzuo evaluate outputs/review/v3 --data new.jsonl
+puzuo evaluate outputs/review/v3 --split validation,test --predictions "reports/{split}.jsonl"
+puzuo evaluate outputs/review/v3/export --data data/example/validation.jsonl \
+  --compare outputs/review/v3/export-int8
 ```
 
 | Argument | Default | Description |
@@ -486,7 +603,8 @@ puzuo evaluate outputs/order-review/v3/export --data data/example/validation.jso
 | `--compare EXPORT` | None | Compare a second export on the same `--data` |
 | `--base` | From the artifact record | Local weight location (for when you switch machines) |
 | `--verify-weights` | Off | Recompute the SHA-256 of every weight file |
-| `--output` | None | Save the summary JSON to this path |
+| `--json` | Automatic for redirected stdout | Print the complete JSON report on a terminal |
+| `--output` | None | Save the complete JSON report to this path |
 | `--predictions` | None | **New** file path; writes per-question prediction JSONL |
 | `--batch-size` | `1` | Must be a positive integer |
 | `--device` | Auto (CUDA or CPU) | torch device |
@@ -524,25 +642,41 @@ Pass a training-checkpoint evaluation report to `export --evaluation` to reuse t
 
 ---
 
-## `export` · merged export
+## `export` · export and verification
 
 ```bash
-puzuo export ./outputs/order-review/v3 --device cpu --output ./deploy/order-review
+puzuo export ./outputs/review/v3 --device cpu --output ./deploy/review
 ```
+
+The terminal shows the source checkpoint, device, quantization, calibration method and temperatures. A successful export shows the model directory.
 
 | Argument | Default | Description |
 | --- | --- | --- |
 | `directory` | Required | Run directory (uses the latest checkpoint) or a specific checkpoint |
 | `--base` | From the artifact record | Local weight location |
 | `--verify-weights` | Off | Recompute weight SHA-256 |
-| `--output` | `<run>/export` | Merged-model directory; must not exist |
-| `--quantization int8` | Full precision of the merged checkpoint | Store backbone linear weights in INT8 and keep the head in its original precision. Default destination is `export-int8/` |
+| `--output` | `<run>/export` | Use a new directory. Explicit `--format onnx` defaults to `export-onnx/` |
+| `--format` | Recipe or `merged` | Registered exporter. Run `puzuo components list --kind exporters` to list available formats |
+| `--format-options` | Recipe or plugin defaults | A JSON object checked against exporter parameters. Example `--format sharded --format-options '{"max_shard_bytes":536870912}'` |
+| `--quantization` | Recipe | Native merged model in `bf16`, `fp16` or `int8` |
+| `--precision` | Recipe | ONNX supports `fp32`, `fp16`, `int8`, `int4`, `awq` and `gptq` |
+| `--best` | Off | Select the best saved validation checkpoint |
+| `--average` | Recipe | `ema`, `swa` or `last:N`. Requires the corresponding state or enough checkpoints |
+| `--verify` | Recipe | Compare the checkpoint and reloaded model using `export.verify`. Any failing task blocks publication |
+| `--bundle` | Recipe | Add a model card, dependencies and instructions. With `--sample`, save the request and response |
+| `--no-verify`, `--no-bundle` | Off | Skip verification or omit the extra bundle for this export only |
+| `--sample` | None | Run one JSON request before publication |
+| `--include-component-code` | Off | Copy the selected scoring head implementation into the export |
 | `--evaluation` | None | Temperature-report path |
 | `--device` | Auto (CUDA or CPU) | Device for merging, temperature fitting and sample inference |
 
 With a calibration split, both manual export and automatic post-training merge fit temperatures for the selected checkpoint. Use `--evaluation` to reuse a report from the same checkpoint, deployment policy and calibration data. Use `--uncalibrated` for unit temperatures or `--sample request.json` to run inference on the staged export before publication.
 
-### What it does
+`adapter` needs the original base and excludes `--verify`, `--sample`, averaging and quantization. Use `merged` for custom projection chains and multiple heads. See [format restrictions and verification thresholds](training-export.md#supported-artifacts).
+
+Omitted flags inherit the recipe. The workbench offers separate controls for verification and packaging. In Python, import the API with `from puzuo import api`. Calling `api.export(run, verify=None, bundle=None)` inherits the recipe. Use `True` to enable a setting or `False` to disable it. Skipping verification omits the comparison report.
+
+### Native merge
 
 1. Loads the recorded backbone and scoring head (forces `sdpa`; no training-time attention kernel needed)
 2. Folds LoRA deltas into the backbone for adapter training, uses the trained weights for full tuning, or the frozen backbone for head-only training
@@ -563,7 +697,7 @@ For the artifact structure, see [Artifacts & Deployment](artifacts.md).
 ## `infer` · local inference
 
 ```bash
-puzuo infer --model ./deploy/order-review --request ./request.json --device cpu
+puzuo infer --model ./deploy/review --request ./request.json --device cpu
 ```
 
 | Argument | Default | Description |
@@ -608,7 +742,7 @@ Note: there is **no** `both` here — that is a training-time data strategy.
 
 ```json
 {
-  "model": "order-review",
+  "model": "review",
   "answers": {
     "needs_review": {"type": "noul", "noul": 0.93},
     "next_action": {"type": "choice", "choice": "review",
@@ -647,7 +781,7 @@ The CLI is just a thin wrapper; in a service, use the class directly:
 ```python
 from puzuo.inference import DecisionModel
 
-model = DecisionModel("./deploy/order-review", device="cpu")
+model = DecisionModel("./deploy/review", device="cpu")
 result = model.predict(request)
 ```
 
@@ -664,29 +798,17 @@ With `deployment.choice_strategy: pointwise` in the recipe, the exported model s
 | Code | Meaning | Which commands |
 | --- | --- | --- |
 | `0` | Success | All |
+| `1` | Cancelled or input ended before saving | `init` |
 | `2` | Argument errors, config conflicts, invalid data | All (argparse's `parser.error` / `parser.exit(2)`) |
+| `130` | Interrupted with Ctrl+C | `init` |
 
-All expected failures go through argparse's error channel, with a uniform format:
+Argument errors use the following format on stderr.
 
 ```
 puzuo <command>: error: <specific reason>
 ```
 
-When a suggested edit passes the same check, `puzuo check` includes the corresponding YAML fields in its diagnostic.
-
-```
-puzuo check: error: [readout.candidate_task] candidate scoring requires the choice task alone
-  Keeps only single-choice questions in the recipe.
-    types:
-    - choice
-    data:
-      choice_strategy: listwise
-  Pools the full prompt and uses a linear head.
-    readout: question-mean
-    head: linear
-```
-
-Choose one alternative and merge the displayed fields into the corresponding sections of your recipe.
+Recipe conflicts return exit code `2`. `puzuo check` never generates replacement edits, rewrites the file or starts training.
 
 Unexpected exceptions (`ImportError`, CUDA errors, etc.) raise a full traceback, usually meaning a dependency or runtime environment problem.
 

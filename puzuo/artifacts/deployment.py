@@ -1,15 +1,17 @@
 """Read and write the portable Puzuo deployment format."""
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import re
 from uuid import uuid4
 
+from ..core.tasks import BINARY_VIEW
+from ..core.kinds import RUNTIME_GROUPS
 from ..core.catalog import (
-    BUNDLED_COMPONENTS,
     active_component_dir,
     json_component,
-    registered_code,
     snapshot_components,
 )
 from ..core.extensions import verify_dependencies
@@ -28,6 +30,7 @@ CONFIG_FILE = "decision_config.json"
 PROMPT_FILE = "prompt.jinja"
 INTEGRITY_FILE = "integrity.json"
 INTEGRITY_FILES = (CONFIG_FILE, PROMPT_FILE, HEAD_FILE, "config.json")
+_staged_hashes = ContextVar("staged_hashes", default=None)
 MODEL_WEIGHTS_FILE = "model.safetensors"
 MODEL_WEIGHTS_INDEX = "model.safetensors.index.json"
 CODE_TRUST_ERROR = (
@@ -55,6 +58,27 @@ def deployment_config(spec, name, prompt, *, candidate_only):
         for key, value in settings.items()
         if key not in {"type", "initialization", "interface_version"}
     }:
+        if graph := options.get("graph"):
+            if encoders := graph.get("backbones"):
+                options["graph"] = {
+                    **graph,
+                    "backbones": [
+                        {
+                            "model_type": item["model_type"],
+                            "hidden_size": item["hidden_size"],
+                        }
+                        for item in encoders
+                    ],
+                }
+            if net := graph.get("network"):
+                clean = [
+                    {k: v for k, v in item.items() if k != "checkpoint"}
+                    for item in net["inputs"]
+                ]
+                options["graph"] = {
+                    **options["graph"],
+                    "network": {**net, "inputs": clean},
+                }
         head["options"] = options
     readout = {"type": prompt.readout}
     choice_strategy = spec["deployment"]["choice_strategy"]
@@ -70,8 +94,8 @@ def deployment_config(spec, name, prompt, *, candidate_only):
         "choice_strategy": choice_strategy,
         "temperature": spec["temperature"],
     }
-    if choice_strategy == "pointwise" and "noul" not in prompt.labels:
-        config["pointwise_rows"] = row_selection(prompt, "noul")
+    if choice_strategy == "pointwise" and BINARY_VIEW not in prompt.labels:
+        config["pointwise_rows"] = row_selection(prompt, BINARY_VIEW)
     if quantization := spec["deployment"].get("quantization"):
         config["backbone"]["quantization"] = quantization
     return config, source
@@ -117,16 +141,62 @@ def deployment_tasks(config, rows):
         kind: selected_codes(selection, rows) for kind, selection in tasks.items()
     }
     if "pointwise_rows" in config:
-        if (
-            config["choice_strategy"] != "pointwise"
-            or "noul" in labels
-            or "choice" not in labels
-        ):
+        if config["choice_strategy"] != "pointwise" or BINARY_VIEW in labels:
             raise ValueError("unexpected pointwise_rows")
-        labels["noul"] = selected_codes(config["pointwise_rows"], rows)
-    elif config["choice_strategy"] == "pointwise" and "noul" not in labels:
+        labels[BINARY_VIEW] = selected_codes(config["pointwise_rows"], rows)
+    elif config["choice_strategy"] == "pointwise" and BINARY_VIEW not in labels:
         raise ValueError("pointwise choice requires explicit binary answer rows")
     return {"types": list(tasks), "labels": labels}
+
+
+def deployment_files(directory):
+    files = [*INTEGRITY_FILES, *backbone_weight_files(directory)]
+    config = json_component(checked_file(directory, CONFIG_FILE))
+    if any(key.startswith("tuners/") for key in config.get("implementations", {})):
+        files.append("updates.safetensors")
+    extras = (
+        config.get("head", {}).get("options", {}).get("graph", {}).get("backbones", [])
+    )
+    inputs = (
+        config.get("head", {})
+        .get("options", {})
+        .get("graph", {})
+        .get("network", {})
+        .get("inputs", ())
+    )
+    for i in range(sum("media" in item for item in inputs)):
+        path = f"media/{i}/model.safetensors"
+        checked_file(directory, path)
+        files.append(path)
+    for i in range(len(extras)):
+        prefix = f"backbones/{i}/"
+        checked_file(directory, prefix + "config.json")
+        files.extend(
+            prefix + name
+            for name in ("config.json", *backbone_weight_files(directory / prefix))
+        )
+    return files
+
+
+@contextmanager
+def staged_hashes():
+    """Reuse newly written weight digests only within a single delivery."""
+    token = _staged_hashes.set({})
+    try:
+        yield
+    finally:
+        _staged_hashes.reset(token)
+
+
+def staged_sha256(path):
+    cache = _staged_hashes.get()
+    if cache is None or path.suffix != ".safetensors":
+        return file_sha256(path)
+    stat = path.stat()
+    key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if key not in cache:
+        cache[key] = file_sha256(path)
+    return cache[key]
 
 
 def write_integrity(directory):
@@ -134,8 +204,8 @@ def write_integrity(directory):
         "export_id": uuid4().hex,
         "tokenizer_sha256": tokenizer_fingerprints(directory),
         "files_sha256": {
-            name: file_sha256(checked_file(directory, name))
-            for name in (*INTEGRITY_FILES, *backbone_weight_files(directory))
+            name: staged_sha256(checked_file(directory, name))
+            for name in deployment_files(directory)
         },
     }
     write_json(directory / INTEGRITY_FILE, integrity)
@@ -181,7 +251,7 @@ def check_integrity(directory):
     if set(integrity) != {"export_id", "tokenizer_sha256", "files_sha256"}:
         raise ValueError(f"{path}: invalid deployment integrity manifest")
     files = integrity["files_sha256"]
-    expected_files = {*INTEGRITY_FILES, *backbone_weight_files(directory)}
+    expected_files = set(deployment_files(directory))
     if not isinstance(files, dict) or set(files) != expected_files:
         raise ValueError(f"{path}: missing deployment file fingerprints")
     for name, expected in files.items():
@@ -236,7 +306,12 @@ def expand_config(directory, config):
             "temperature",
         },
         CONFIG_FILE,
-        optional=("extensions", "python_components", "pointwise_rows"),
+        optional=(
+            "extensions",
+            "python_components",
+            "pointwise_rows",
+            "implementations",
+        ),
     )
     backbone = require_fields(
         config["backbone"],
@@ -335,44 +410,70 @@ def expand_config(directory, config):
     }
 
 
-def runtime_components(directory, head, manifest, dependencies, *, trust_export_code):
-    name = head["type"]
-    key = ("heads", name)
-    reference = f"heads/{name}"
-    fingerprint = head.get("implementation_sha256")
-    if not isinstance(manifest, dict) or not isinstance(dependencies, dict):
-        raise ValueError("expected component declarations")
+def runtime_components(directory, config, manifest, dependencies, *, trust_export_code):
+    from dataclasses import replace
+    from ..core.registry import Registry, dependency_versions
+    from ..core.catalog import python_code
+
+    head = config["head"]
+    reference = "heads/" + head["type"]
+    expected = config.get(
+        "implementations", {reference: {"sha256": head.get("implementation_sha256")}}
+    )
     if (
-        set(manifest) & set(dependencies)
-        or (set(manifest) | set(dependencies)) - {reference}
-        or (dependencies and fingerprint is not None)
+        not isinstance(expected, dict)
+        or not isinstance(manifest, dict)
+        or not isinstance(dependencies, dict)
     ):
+        raise ValueError("expected component declarations")
+    if manifest.keys() - expected.keys() or manifest.keys() & dependencies.keys():
         raise ValueError("unexpected component declarations in export")
     if dependencies:
         verify_dependencies(dependencies)
-        return {}
-    if manifest:
-        if not trust_export_code:
-            raise ValueError(CODE_TRUST_ERROR)
-        components = directory / "components"
-        if not components.resolve().is_relative_to(directory.resolve()):
-            raise ValueError("the Python component directory must be inside the export")
-        code = snapshot_components(components, manifest)[key]
-    else:
-        # Existing exports without an implementation digest used the installed component set.
-        components = active_component_dir() if fingerprint else BUNDLED_COMPONENTS
-        if components.resolve().is_relative_to(directory.resolve()):
-            raise ValueError(
-                "load the head from a project directory outside the export"
+    if manifest and not trust_export_code:
+        raise ValueError(CODE_TRUST_ERROR)
+    components = directory / "components"
+    if not components.resolve().is_relative_to(directory.resolve()):
+        raise ValueError("the Python component directory must be inside the export")
+    codes = snapshot_components(components, manifest)
+    origins = {
+        key: spec["origin"]
+        for key, spec in expected.items()
+        if isinstance(spec, dict) and "origin" in spec
+    }
+    registry = Registry(active_component_dir(), sources=origins)
+    if not manifest and registry.directory.is_relative_to(directory.resolve()):
+        raise ValueError("load the head from a project directory outside the export")
+    for key, identity in expected.items():
+        if not isinstance(identity, dict):
+            raise ValueError(f"{key}: expected an implementation descriptor")
+        group, _, name = key.partition("/")
+        if group not in RUNTIME_GROUPS and group != "tuners":
+            raise ValueError(f"unexpected component {key}")
+        if key in dependencies:
+            continue
+        if (group, name) not in codes:
+            _, file = registry.resolve(group, name)
+            if file.path.resolve().is_relative_to(directory.resolve()):
+                raise ValueError(
+                    "load the head from a project directory outside the export"
+                )
+            code = python_code(group, file.path, name=name)
+            codes[group, name] = replace(
+                code,
+                options=identity.get("options"),
+                order=identity.get("order", 0),
+                origin=identity.get("origin"),
             )
-        code = registered_code(components, *key)
-        if code is None:
-            raise ValueError(f"{reference}: no implementation in {components}")
-    if fingerprint is not None and code.fingerprint() != fingerprint:
-        raise ValueError(
-            f"{reference}: implementation differs from the exported fingerprint"
-        )
-    return {key: code}
+        if dependency_versions(identity.get("dependencies", {})) != identity.get(
+            "dependencies", {}
+        ):
+            raise ValueError(f"{key}: component dependency versions differ")
+        if identity.get("sha256") != codes[group, name].fingerprint():
+            raise ValueError(
+                f"{key}: implementation differs from the exported fingerprint"
+            )
+    return codes
 
 
 def load_deployment(directory, *, trust_export_code):
@@ -386,16 +487,54 @@ def load_deployment(directory, *, trust_export_code):
     spec = expand_config(directory, config)
     code = runtime_components(
         directory,
-        config["head"],
+        config,
         manifest,
         dependencies,
         trust_export_code=trust_export_code,
     )
+    from ..core.catalog import instantiate
+
+    tuners = [instantiate(c) for (group, _), c in code.items() if group == "tuners"]
+    if len(tuners) > 1 or any(
+        not getattr(t, "runtime_required", False) for t in tuners
+    ):
+        raise ValueError("expected one runtime adapter")
+    for group, name in code:
+        if group == "quantizers" and name != spec["deployment"].get("quantization"):
+            raise ValueError(
+                "deployment quantization differs from the selected quantizer"
+            )
     return spec, code
 
 
 def provenance_path(output: Path) -> Path:
     return output.parent / "provenance" / f"{output.name}.json"
+
+
+def check_destination(output: Path) -> None:
+    record = provenance_path(output)
+    if output.name.casefold() == record.parent.name:
+        raise ValueError("the export directory cannot be named provenance")
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"output already exists: {output}")
+    if record.exists() or record.is_symlink():
+        raise FileExistsError(f"export provenance already exists: {record}")
+
+
+def publish_export(staged: Path, output: Path) -> None:
+    """Reserve the record exclusively and roll it back if publication fails."""
+    record = provenance_path(output)
+    record.parent.mkdir(exist_ok=True)
+    stream = record.open("xb")
+    try:
+        with stream:
+            stream.write(provenance_path(staged).read_bytes())
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(f"output already exists: {output}")
+        staged.rename(output)
+    except BaseException:
+        record.unlink(missing_ok=True)
+        raise
 
 
 def export_provenance(output):

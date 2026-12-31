@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: lora
+tuner:
+  name: lora
+  rank: 8
+  alpha: 16
+optimizer:
+  name: adamw
+  lr: 1e-4
+scheduler:
+  name: cosine
+  warmup_ratio: 0.1

@@ -16,11 +16,21 @@ from types import SimpleNamespace
 import torch
 import torch.distributed as dist
 from torch.utils.data import DataLoader
-from transformers import AutoTokenizer
 
+from .core.tasks import BINARY_VIEW
 from .artifacts.adapter import checkpoint_id, load_checkpoint_model
 from .cache import cache_session
-from .core.backbones import runtime_device
+from .cli.terminal import (
+    fields,
+    heading,
+    location,
+    memory,
+    metric_table,
+    quiet_progress,
+    section,
+    table,
+)
+from .core.backbones import local_tokenizer, runtime_device
 from .core.settings import DEFAULT_FORWARD_TOKEN_BUDGET
 from .core.catalog import using_components
 from .core.heads import head_config
@@ -263,11 +273,11 @@ def collect_questions(
             index = groups_by_origin[group]
             keys = row["option_keys"]
             probs = (
-                tasks["noul"]
+                tasks[BINARY_VIEW]
                 .probabilities(logits[i : i + 1, : len(keys)], counts[i : i + 1])[0]
                 .tolist()
             )
-            probability = tasks["noul"].decode(keys, [], probs)["noul"]
+            probability = tasks[BINARY_VIEW].decode(keys, [], probs)[BINARY_VIEW]
             scores[index].append(candidate_logit(probability))
             accepted[index].append(bool(targets[i, keys.index("true")]))
             questions.entries[index]["option_keys"].append(candidate)
@@ -323,13 +333,13 @@ def fit_temperatures(data, tasks):
         task = tasks[kind]
         if not task.calibratable:
             continue
-        # Include T=1 and search a bounded positive range on the independent calibration set.
-        candidates = torch.logspace(-1, 1, 81).tolist()
-        loss = task.calibration_loss
-        temperatures[kind] = min(
-            candidates,
-            key=lambda temp: loss(logits / temp, counts, targets).mean().item(),
-        )
+        from .core.catalog import plugin
+
+        calibrator, options = plugin("calibrators", "temperature")
+        temperature = calibrator.fit(task, logits, counts, targets.bool(), options)
+        if not math.isfinite(temperature) or temperature <= 0:
+            raise ValueError(f"invalid temperature for {kind}")
+        temperatures[kind] = temperature
     return temperatures
 
 
@@ -344,7 +354,24 @@ def calibration_temperatures(
 
 
 def metrics(logits, counts, targets, temp, task):
-    return task.metrics(logits / temp, counts, targets)
+    from .core.catalog import plugins
+    from .reports import classification
+
+    output_kind = getattr(task, "output_kind", "categorical")
+    if output_kind != "scalar":
+        targets = targets.bool()
+    summary = task.metrics(logits / temp, counts, targets)
+    if output_kind != "categorical":
+        return summary
+    prob = task.probabilities(logits / temp, counts)
+    summary.update(classification(prob.tolist(), targets.tolist(), counts.tolist()))
+    for name, metric, options in plugins("metrics"):
+        value = metric.compute(prob, counts, targets, summary, options)
+        if value is not None:
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must return a finite value")
+            summary[name] = float(value)
+    return summary
 
 
 def evaluation_splits(args, is_export, comparison):
@@ -374,6 +401,22 @@ def evaluation_splits(args, is_export, comparison):
     return splits
 
 
+def destinations(args, splits):
+    predictions = {
+        split: Path(str(args.predictions).replace("{split}", split))
+        for split in splits
+        if args.predictions
+    }
+    paths = list(predictions.values())
+    if args.output:
+        paths.append(args.output)
+    html = getattr(args, "html", None)
+    if html:
+        paths.append(html)
+    check_destinations(paths)
+    return predictions, paths, html
+
+
 def main(argv=None, *, prog=None):
     from .cli.main import evaluate_arguments
 
@@ -383,19 +426,16 @@ def main(argv=None, *, prog=None):
     is_export = (directory / "decision_config.json").is_file()
     comparison = getattr(args, "compare", None)
     run = None
+    human = sys.stdout.isatty() and not getattr(args, "json", False)
     try:
+        if is_export and getattr(args, "best", False):
+            raise ValueError("--best requires a training run, not an export")
         splits = evaluation_splits(args, is_export, comparison)
-        predictions = {
-            split: Path(str(args.predictions).replace("{split}", split))
-            for split in splits
-            if args.predictions
-        }
-        paths = list(predictions.values())
-        if args.output:
-            paths.append(args.output)
-        check_destinations(paths)
+        predictions, paths, html = destinations(args, splits)
         if not is_export:
-            run, checkpoint = run_checkpoint(directory)
+            run, checkpoint = run_checkpoint(
+                directory, best=getattr(args, "best", False)
+            )
             definition = read_definition(run)
             missing = (
                 [split for split in splits if split not in definition["data"]]
@@ -414,8 +454,13 @@ def main(argv=None, *, prog=None):
             and not (comparison.expanduser() / "decision_config.json").is_file()
         ):
             raise ValueError("--compare must name a Puzuo export directory")
+        if human:
+            print(heading("Evaluate", ", ".join(splits)))
+            if args.data:
+                print(fields("Data", location(args.data)))
+            sys.stdout.flush()
         with staged_reports(paths) as staged:
-            with redirect_stdout(sys.stderr):
+            with redirect_stdout(sys.stderr), quiet_progress():
                 if is_export:
                     report = evaluate_exports(
                         args,
@@ -439,6 +484,10 @@ def main(argv=None, *, prog=None):
                 report["saved_at"] = datetime.now(timezone.utc).isoformat(
                     timespec="microseconds"
                 )
+            if html:
+                from .reports import html_report
+
+                staged[html].write_text(html_report(report), encoding="utf-8")
             result = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
             if args.output:
                 staged[args.output].write_text(result + "\n", encoding="utf-8")
@@ -452,7 +501,81 @@ def main(argv=None, *, prog=None):
                 f"Saved {args.output}; could not index it for runs show: {exc}",
                 file=sys.stderr,
             )
-    print(result)
+    if human:
+        print_evaluation(report, args.output)
+    else:
+        print(result)
+
+
+def print_evaluation(report, output):
+    present_results(report)
+    if other := report.get("comparison"):
+        print(section("Comparison"))
+        present_results(other)
+        print(section("Answer agreement"))
+        table(
+            ["Task", "Count", "Agreement", "Mean abs. change"],
+            [
+                (
+                    kind,
+                    f"{values['count']:,}",
+                    f"{values['answer_agreement']:.2%}",
+                    f"{values.get('mean_absolute_top_probability_change', values.get('mean_absolute_prediction_change')):.4f}",
+                )
+                for kind, values in other["agreement"].items()
+            ],
+            numeric=("Count", "Agreement", "Mean abs. change"),
+        )
+    if output:
+        print(section("Saved report"))
+        print(fields("JSON", location(output)))
+
+
+def present_results(report):
+    if "model" in report:
+        print(
+            fields(
+                "Export",
+                location(report["model"]),
+                report["quantization"] or "unquantized",
+            )
+        )
+        peak = report["peak_allocated_bytes"]
+        print(
+            fields(
+                "Resources",
+                memory(report["weight_bytes"]) + " weights",
+                f"{report['elapsed_seconds']:.2f}s",
+                f"{memory(peak)} peak GPU" if peak else None,
+            )
+        )
+        if report["calibration_overlap"]:
+            print(fields("Warning", "Evaluation data matches the calibration data"))
+    else:
+        print(fields("Checkpoint", location(report["checkpoint"])))
+    print(
+        fields(
+            "Runtime",
+            report["device"],
+            report["attention_backend"],
+            f"head {report['head']}",
+            report["choice_strategy"],
+        )
+    )
+    splits = report["splits"] if "splits" in report else {report["split"]: report}
+    for split, result in splits.items():
+        print(section(split))
+        metric_table(result["metrics"], result["temperature"])
+        if order := result.get("choice_order"):
+            print(
+                fields(
+                    "Choice order",
+                    f"{order['flip_rate']:.2%} flips",
+                    f"mean JS {order['mean_js']:.4f}",
+                )
+            )
+        if predictions := result.get("predictions"):
+            print(fields("Predictions", location(predictions["path"])))
 
 
 def evaluate_exports(args, directory, prediction_file, compare):
@@ -495,6 +618,8 @@ def evaluate_export(directory, path, digest, args, temp, predictions):
     device = runtime_device(args.device)
     if device.type == "cuda":
         torch.cuda.init()
+        # Frozen backbones may reach this point before allocating a CUDA tensor.
+        torch.cuda.init()
         torch.cuda.reset_peak_memory_stats(device)
     model = DecisionModel(
         directory,
@@ -504,10 +629,6 @@ def evaluate_export(directory, path, digest, args, temp, predictions):
     )
     prompt = model.prompt
     spec = prompt.spec
-    print(
-        f"Evaluating export {model.name} on {model.device} with {model.backbone.config._attn_implementation}",
-        file=sys.stderr,
-    )
     head_rows = {
         kind: [prompt.row_of[code] for code in codes]
         for kind, codes in prompt.view_labels.items()
@@ -578,13 +699,15 @@ def evaluate_export(directory, path, digest, args, temp, predictions):
 
 def compare_answers(primary, other):
     totals: defaultdict[str, list[float]] = defaultdict(lambda: [0, 0, 0.0])
+    scalar = set()
     keys = ("source_sha256", "line", "question_id", "candidate_id", "type", "targets")
     with primary.open(encoding="utf-8") as left, other.open(encoding="utf-8") as right:
         for a_text, b_text in zip(left, right, strict=True):
             a, b = json.loads(a_text), json.loads(b_text)
             if (
                 any(a[key] != b[key] for key in keys)
-                or a["probabilities"].keys() != b["probabilities"].keys()
+                or a.get("probabilities", {}).keys()
+                != b.get("probabilities", {}).keys()
             ):
                 raise ValueError(
                     "exports did not evaluate the same questions and options"
@@ -592,14 +715,22 @@ def compare_answers(primary, other):
             tally = totals[a["type"]]
             tally[0] += 1
             tally[1] += a["prediction"] == b["prediction"]
-            tally[2] += abs(
-                max(a["probabilities"].values()) - max(b["probabilities"].values())
-            )
+            if "probabilities" in a:
+                tally[2] += abs(
+                    max(a["probabilities"].values()) - max(b["probabilities"].values())
+                )
+            else:
+                scalar.add(a["type"])
+                tally[2] += abs(a["prediction"] - b["prediction"])
     return {
         kind: {
             "count": count,
             "answer_agreement": matches / count,
-            "mean_absolute_top_probability_change": difference / count,
+            (
+                "mean_absolute_prediction_change"
+                if kind in scalar
+                else "mean_absolute_top_probability_change"
+            ): difference / count,
         }
         for kind, (count, matches, difference) in totals.items()
     }
@@ -633,11 +764,10 @@ def evaluate_run(
 
     device = runtime_device(args.device)
     backend = args.attention_backend or "sdpa"
-    print(f"Evaluating on {device} with {backend}", file=sys.stderr)
     model, head, _ = load_checkpoint_model(
         checkpoint, definition, device, base, attention_backend=backend
     )
-    tokenizer = AutoTokenizer.from_pretrained(base, local_files_only=True)
+    tokenizer = local_tokenizer(base)
     tasks = resolve_tasks(prepared["head_rows"])
     identity = {
         "run": str(directory),
@@ -741,9 +871,27 @@ def prediction_rows(data, rows, tasks, temperatures, paired, source):
                 "stage": row.get("stage"),
                 "targets": accepted,
                 "prediction": winner,
+                "confidence": scores[winner],
+                "tokens": rows.metadata[index].length,
                 "probabilities": scores,
                 "correct": winner in accepted,
             }
+            output_kind = getattr(tasks[row["type"]], "output_kind", "categorical")
+            if output_kind == "scalar":
+                value = next(iter(scores.values()))
+                truth = float(targets[index, 0])
+                result.update(
+                    prediction=value, targets=truth, absolute_error=abs(value - truth)
+                )
+                for field in ("probabilities", "confidence", "correct"):
+                    result.pop(field)
+            elif output_kind == "multilabel":
+                selected = [k for k, p in scores.items() if p >= 0.5]
+                result.update(
+                    prediction=selected,
+                    correct=set(selected) == set(accepted),
+                    confidence=min(max(p, 1 - p) for p in scores.values()),
+                )
             if index in paired:
                 mapping = row["choice_pair"]["original_to_paired"]
                 pair_key = keys[mapping.index(paired[index])]
@@ -784,19 +932,31 @@ def evaluate_split(
     prepared,
     tasks,
     prediction_file,
+    *,
+    score_batch=None,
 ):
     strategy, temperatures = report["choice_strategy"], report["temperature"]
     data, rows = collect_questions(
-        model, head, rows, tokenizer, device, batch_size, prepared, tasks, strategy
+        model,
+        head,
+        rows,
+        tokenizer,
+        device,
+        batch_size,
+        prepared,
+        tasks,
+        strategy,
+        score_batch=score_batch,
     )
     evaluations = {}
     for kind, logits, counts, targets in groups(data):
         temp = temperatures.get(kind, 1.0)
         task = tasks[kind]
         entry = metrics(logits, counts, targets, temp, task)
-        entry["confidence_coverage"] = confidence_coverage(
-            task.probabilities(logits / temp, counts), targets
-        )
+        if getattr(task, "output_kind", "categorical") == "categorical":
+            entry["confidence_coverage"] = confidence_coverage(
+                task.probabilities(logits / temp, counts), targets.bool()
+            )
         if task.report_by_options:
             by_count = {}
             upper = max(255, len(prepared["head_rows"][kind]))
@@ -809,12 +969,24 @@ def evaluate_split(
             entry["by_option_count"] = by_count
         evaluations[kind] = entry
     report["metrics"] = evaluations
+    from collections import Counter
+
+    report["lengths"] = {
+        str(k): v for k, v in sorted(Counter(r.length for r in rows.metadata).items())
+    }
     indices = [i for i, row in enumerate(rows.metadata) if row.pair_length]
     paired_predictions: dict[int, int] = {}
     if indices:
         paired = PairedRows(rows, indices)
         other, paired_counts, _, paired_kinds = collect(
-            model, head, paired, tokenizer, device, batch_size, prepared
+            model,
+            head,
+            paired,
+            tokenizer,
+            device,
+            batch_size,
+            prepared,
+            score_batch=score_batch,
         )
         logits, counts, _, _ = data
         order = paired.alignment(logits.shape[1])

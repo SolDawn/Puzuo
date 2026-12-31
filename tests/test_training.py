@@ -200,7 +200,12 @@ class TrainingTests(unittest.TestCase):
         )
         loss, _, by_task = model(batch)
         expected = torch.tensor([2.0, 3.0]).log()
-        torch.testing.assert_close(by_task, torch.cat((torch.zeros(1), expected)))
+        from puzuo.core.tasks import task_names
+
+        totals = torch.zeros(len(task_names()))
+        totals[task_names().index("choice")] = expected[0]
+        totals[task_names().index("score")] = expected[1]
+        torch.testing.assert_close(by_task, totals)
         torch.testing.assert_close(loss, (expected * torch.tensor([2.0, 3.0])).sum())
         loss.backward()
         torch.testing.assert_close(

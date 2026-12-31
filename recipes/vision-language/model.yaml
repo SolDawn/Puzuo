@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: vision-language
+types: [matching]
+backbone:
+  path: ../../weights/Qwen3.5-2B
+data:
+  train: train.jsonl
+  validation: validation.jsonl
+network:
+  inputs:
+    - id: joint
+      source: state.image
+      transform: {name: rgb, size: 128}
+      encoder: qwen3_5-vision
+      context: prompt
+  nodes:
+    - {id: decision, from: joint, block: {name: pool, mode: last}}
+  output: decision
+head: {name: linear, bias: true}
+training:
+  batch_size: 2
+  gradient_accumulation: 1

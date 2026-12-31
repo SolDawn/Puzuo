@@ -5,51 +5,140 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "puzuo"
 dynamic = ["version"]
-description = "A composable framework for building, training, and exporting text decision models"
-readme = "README.md"
-requires-python = ">=3.10"
+description = "A framework for model assembly and training with YAML recipes for text and multimodal tasks"
+keywords = [
+    "model assembly", "model training", "neural networks", "pytorch",
+    "multi-task learning", "retrieval", "multimodal", "model export",
+]
+readme = "PYPI.md"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+authors = [{ name = "Puzuo contributors" }]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "Jinja2>=3.1",
+    "Pillow>=10",
+    "packaging>=23",
+    "prompt-toolkit>=3.0.43,<4",
     "PyYAML>=6",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
     "accelerate>=1.15.0",
-    "peft>=0.20.0,<0.23",
+    "peft>=0.21.0,<0.23",
     "safetensors>=0.8.0",
-    "torch>=2.11.0,<2.12",
-    "torchao>=0.17.0,<0.18",
-    "transformers>=5.12.1,<5.28",
+    "torch>=2.13.0,<2.15",
+    "torchao>=0.18.0,<0.19",
+    "transformers>=5.25.1,<5.28",
 ]
 
 [project.urls]
+Homepage = "https://puzuo.github.io/"
+Changelog = "https://github.com/SolDawn/Puzuo/releases"
 Repository = "https://github.com/SolDawn/Puzuo"
 Documentation = "https://github.com/SolDawn/Puzuo/blob/main/docs/en/README.md"
 Issues = "https://github.com/SolDawn/Puzuo/issues"
 
 [project.optional-dependencies]
-dev = ["build>=1.2", "coverage[toml]>=7", "mypy>=1.15", "ruff>=0.11"]
+parquet = ["pyarrow>=14"]
+lowbit = ["bitsandbytes>=0.49"]
+deepspeed = ["deepspeed>=0.18"]
+onnx = ["onnx>=1.18", "onnxruntime>=1.23", "onnxscript>=0.5"]
+dev = ["httpx>=0.27,<1", "jsonschema>=4", "types-PyYAML>=6", "build>=1.2", "coverage[toml]>=7", "mypy>=1.15", "ruff>=0.11"]
 
 [project.scripts]
 puzuo = "puzuo.cli.main:main"
 
 [tool.setuptools]
 include-package-data = false
-packages = ["puzuo", "puzuo.artifacts", "puzuo.cli", "puzuo.components", "puzuo.core", "puzuo.data", "puzuo.recipe", "puzuo.runs", "puzuo.schemas", "puzuo.training"]
+packages = ["puzuo", "puzuo.artifacts", "puzuo.cli", "puzuo.components", "puzuo.core", "puzuo.data", "puzuo.dashboard", "puzuo.recipe", "puzuo.runs", "puzuo.schemas", "puzuo.sweeps", "puzuo.training"]
 package-dir = {"puzuo.components" = "components"}
 
 [tool.setuptools.dynamic]
 version = {attr = "puzuo.__version__"}
 
 [tool.setuptools.package-data]
-"puzuo" = ["py.typed", "starters/*.jinja"]
+"puzuo" = ["py.typed", "starters/*.jinja", "starters/index.json"]
 "puzuo.components" = [
-    "heads/cosine.py", "heads/linear.py", "heads/mixture.py", "heads/mlp.py", "heads/ordinal.py",
-    "labels/standard.json", "templates/independent/independent.jinja", "templates/joint/joint.jinja",
+    "attentions/standard.py",
+    "backbones/bert.py",
+    "backbones/distilbert.py",
+    "backbones/electra.py",
+    "backbones/gemma3.py",
+    "backbones/llama.py",
+    "backbones/mistral.py",
+    "backbones/phi3.py",
+    "backbones/qwen2.py",
+    "backbones/qwen2_moe.py",
+    "backbones/qwen3.py",
+    "backbones/qwen3_5/__init__.py",
+    "backbones/qwen3_5/kernels.py",
+    "backbones/qwen3_5_moe.py",
+    "backbones/qwen3_moe.py",
+    "backbones/qwen3_next.py",
+    "backbones/roberta.py",
+    "backbones/token_table.py",
+    "backbones/xlm-roberta.py",
+    "backends/standard.py",
+    "blocks/attention.py",
+    "blocks/local.py",
+    "blocks/standard.py",
+    "caches/standard.py",
+    "calibrators/standard.py",
+    "callbacks/standard.py",
+    "callbacks/tracking.py",
+    "collators/standard.py",
+    "decoders/standard.py",
+    "distillers/standard.py",
+    "encoders/qwen35.py",
+    "exporters/standard.py",
+    "fusions/standard.py",
+    "heads/cosine.py",
+    "heads/linear.py",
+    "heads/mixture.py",
+    "heads/mlp.py",
+    "heads/ordinal.py",
+    "labels/standard.json",
+    "losses/advanced.py",
+    "losses/retrieval.py",
+    "losses/standard.py",
+    "metrics/standard.py",
+    "optimizers/advanced.py",
+    "optimizers/standard.py",
+    "packers/standard.py",
+    "processors/standard.py",
+    "projectors/standard.py",
+    "quantizers/standard.py",
+    "readouts/pooling.py",
+    "runtimes/standard.py",
+    "samplers/standard.py",
+    "schedulers/advanced.py",
+    "schedulers/standard.py",
+    "sources/standard.py",
+    "tasks/categorical.py",
+    "tasks/decisions.py",
+    "templates/independent/independent.jinja",
+    "templates/joint/joint.jinja",
+    "transforms/rgb.py",
+    "tuners/conditioning.py",
+    "tuners/efficient.py",
+    "tuners/standard.py",
 ]
 "puzuo.schemas" = ["*.json"]
+"puzuo.dashboard" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["C901", "E4", "E7", "E9", "F"]
@@ -60,6 +149,39 @@ max-complexity = 15
 [tool.mypy]
 files = [
     "puzuo/check.py",
+    "puzuo/artifacts/formats.py",
+    "puzuo/artifacts/portable.py",
+    "puzuo/artifacts/modeling_puzuo.py",
+    "puzuo/artifacts/delivery.py",
+    "puzuo/artifacts/verification.py",
+    "puzuo/workflow.py",
+    "puzuo/api.py",
+    "puzuo/plugins.py",
+    "puzuo/analysis.py",
+    "puzuo/profiling.py",
+    "puzuo/serving.py",
+    "puzuo/models.py",
+    "puzuo/reports.py",
+    "puzuo/core/discovery.py",
+    "puzuo/core/registry.py",
+    "puzuo/recipe/pipeline.py",
+    "puzuo/recipe/draft.py",
+    "puzuo/recipe/discovery.py",
+    "puzuo/runs/health.py",
+    "puzuo/runs/maintenance.py",
+    "puzuo/cli/config.py",
+    "puzuo/cli/packs.py",
+    "puzuo/cli/conformance.py",
+    "puzuo/cli/performance.py",
+    "puzuo/cli/data.py",
+    "puzuo/cli/errors.py",
+    "puzuo/data/tools.py",
+    "puzuo/dashboard",
+    "puzuo/sweeps",
+    "puzuo/runs/comparison.py",
+    "puzuo/runs/selection.py",
+    "puzuo/runs/library.py",
+    "puzuo/runs/storage.py",
     "puzuo/recipe/compatibility.py",
     "puzuo/core/catalog.py",
     "puzuo/core/contracts.py",
@@ -77,7 +199,7 @@ follow_imports = "silent"
 check_untyped_defs = true
 
 [[tool.mypy.overrides]]
-module = "flash_attn"
+module = ["flash_attn", "triton", "triton.language"]
 ignore_missing_imports = true
 
 [tool.coverage.run]

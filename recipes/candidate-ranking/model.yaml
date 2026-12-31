@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: candidate-ranking
+tasks:
+- choice
+data:
+  train: train.jsonl
+  validation: validation.jsonl
+head: candidate-linear
+readout: candidate-last

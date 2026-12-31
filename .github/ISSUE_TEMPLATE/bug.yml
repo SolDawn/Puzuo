@@ -1,30 +1,30 @@
-name: Bug report
-description: Report an unexpected result, error, or regression in Puzuo.
+name: Bug report · 问题报告
+description: Report an unexpected result, error, or regression in Puzuo. 反馈错误或功能回退。
 body:
   - type: textarea
     id: result
     attributes:
-      label: Observed and expected behavior
+      label: Observed and expected behavior · 实际与预期行为
       description: What happened, and what did you expect?
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
-      label: Minimal reproduction
+      label: Minimal reproduction · 最小复现步骤
       description: Include the command, relevant YAML, and a small public or synthetic input.
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
-      label: Environment
+      label: Environment · 运行环境
       description: Include the Puzuo version or commit, Python, PyTorch, Transformers, model type, and device.
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Relevant logs
-      description: Remove sensitive paths, credentials, and private training data.
+      label: Relevant logs · 相关日志
+      description: Remove sensitive paths, credentials, and private training data. 请移除敏感路径、密钥和私人数据。
       render: text

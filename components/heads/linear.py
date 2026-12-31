@@ -2,7 +2,10 @@
 
 
 class LinearHead:
+    """Score questions or use a separate weight row for each candidate position."""
+
     interface_version = 1
+    parameters = {"bias": {"type": "boolean", "default": False}}
     supports_token_initialization = True
 
     def validate(self, options):
@@ -23,7 +26,10 @@ class LinearHead:
 
 
 class CandidateLinearHead:
+    """Score every candidate with the same linear weights."""
+
     interface_version = 1
+    parameters = {"bias": {"type": "boolean", "default": False}}
     candidate_only = True
 
     def validate(self, options):

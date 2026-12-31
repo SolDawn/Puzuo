@@ -1,8 +1,10 @@
 # Components & Extensions
 
-[README](../../README.md) · [Guide](guide.md) · [Configuration Reference](reference.md) · [Command Manual](commands.md) · [Artifacts & Deployment](artifacts.md)
+[Documentation](README.md) · [Recipes](../../recipes/README.md) · [Component catalog](catalog.md) · [Configuration](reference.md) · [Commands](commands.md) · [简体中文](../zh/components.md)
 
 How Puzuo's composability works, and how to add your own pieces.
+
+Run `puzuo components show candidate-last` to inspect a component, then `puzuo components compatible --readout candidate-last --backbone qwen3` to narrow the choices. Give custom head classes a one-line docstring to describe their purpose in listings. Static discovery supports direct class declarations, single inheritance within one file and literal capability declarations. For dynamic factories or imported base classes, run `puzuo components check` in a trusted project.
 
 ---
 
@@ -53,7 +55,9 @@ Every component carries two sets of strings:
 - `provides`: what I can offer
 - `requires`: what I need
 
-`puzuo check` takes the union of `provides` across the five component kinds, then verifies that every component's `requires` is covered. Anything missing is reported as a conflict, along with **a replacement configuration you can paste straight into your yaml**.
+`puzuo check` collects the selected components’ `provides` and checks each component’s `requires`. Conflicts identify the cause, related fields and missing capabilities.
+
+When adding a component, document input and output shapes, supported tasks and limits. Declare dependencies that can be checked before loading weights so the palette can explain unavailable choices. Test at least one compatible and one conflicting combination. For conflicts detectable from declarations, compare discovery with the full check and verify that checking leaves the recipe unchanged.
 
 ### Built-in capability list
 
@@ -119,11 +123,11 @@ head 'my-head' declares reserved capabilities: head.option_scores
 
 ## Component directory layout and resolution
 
-The repository keeps its heads, templates and answer-code tables in the root `components/` directory. Add project components there alongside the defaults. Readouts, question types and backbone adapters are implemented in `puzuo/core/`. Use `puzuo components list` to see available choices.
+Project and shipped components share the same contracts. The tree illustrates three directories. See [all 31 groups](catalog.md).
 
 ### Directory structure
 
-The source checkout already has these directories. In a new project, run `puzuo components init` to copy the complete bundled set.
+Run `puzuo components init` for a managed copy or create individual directories as needed.
 
 ```
 components/
@@ -183,7 +187,7 @@ Resolution does a **static AST scan first**, then imports: the framework reads t
 
 ### Project root
 
-The recipe looks up components in the project root’s `components/`. Puzuo finds the nearest Git repository or directory with `pyproject.toml`, then tries an ancestor containing `recipes/`. In a flat project, the recipe directory serves as the root. The CLI uses the same rules starting at the working directory. If the project has `components/`, all names are resolved there. A missing name is reported from that directory. If a project has no `components/`, the installed version uses its complete bundled directory. The wheel packages the defaults from the repository root.
+Lookup starts at the recipe, checks ancestors for a Git repository or `pyproject.toml`, then looks for an ancestor containing `recipes/`. Flat projects use the recipe directory. Project components and bundled defaults can be combined. Use `sources` to resolve ambiguous names and opt into installed packs.
 
 ---
 
@@ -193,7 +197,11 @@ The checkpoint's `config.json` selects the framework adapter by `model_type`. Se
 
 Each adapter defines its LoRA targets, supported attention modes, and shared-prefix behavior. Qwen2 provides a FlashAttention backend for `blocks`. Qwen3.5 handles recurrent state for its linear-attention layers and supports shared prefixes under `prefix` and `blocks`.
 
-An unknown model type fails during recipe validation. To add one, implement and register the adapter in the framework and include tests for the supported operations. See the [contributing guide](../../CONTRIBUTING.md#add-a-supported-backbone).
+Create an adapter with `puzuo components new backbone orchard`. Declare `model_types` and target modules. Choose `backbone.adapter` for overlapping model types. See the [standalone pack](../../examples/component-pack/README.md).
+
+Bundled adapters live in [components/backbones](../../components/backbones/) by model family. See [Qwen3](../../components/backbones/qwen3.py) for a decoder, [Mistral](../../components/backbones/mistral.py) for sliding windows and [BERT](../../components/backbones/bert.py) for an encoder. For helpers, use a package and relative imports as in [Qwen3.5](../../components/backbones/qwen3_5/). A family can register several model types, such as `gemma3` and `gemma3_text`.
+
+For project adapters, import the base class from `puzuo.plugins` and declare a literal `COMPONENTS` mapping in `components/backbones/`. Run `puzuo components test backbone orchard --weights /path/to/weights`. Only adapters shipped with the framework need entries in both `puzuo/core/component_manifest.py` and `pyproject.toml`.
 
 ---
 
@@ -209,7 +217,7 @@ labels: standard
 
 This recipe accepts boolean questions and ordinal scores. Another recipe can reuse the same template with a different selection. With `candidate-last`, you can omit `types`.
 
-The answer-code table defaults to `standard` and must cover every enabled type. Its list lengths determine option limits, with exactly two codes for `noul`. [Core question types](../../puzuo/core/tasks.py)
+The answer-code table defaults to `standard` and must cover every enabled type. Its list lengths determine option limits, with exactly two codes for `noul`. [Core question types](../../components/tasks/categorical.py)
 
 ---
 
@@ -256,7 +264,7 @@ The deployment pack stores this file as `prompt.jinja` and resolves markers and 
 
 ## Readouts
 
-Choose a core readout in `model.yaml`.
+Set `readout` to a registered name in `model.yaml`.
 
 | Name | Features passed to the head |
 | --- | --- |
@@ -265,7 +273,7 @@ Choose a core readout in `model.yaml`.
 | `candidate-last` | One state at the end of each candidate option |
 | `question-anchor` | One state per question at its anchor in a joint prompt |
 
-`question-mean` and `question-last` support shared-prefix training. Add a strategy in [`puzuo/core/readouts.py`](../../puzuo/core/readouts.py), then update the recipe and deployment schemas and the tests for its supported layouts.
+`question-mean` and `question-last` support shared-prefix training. Create a readout with `puzuo components new readout pooling` and test it against the [public contracts](../../puzuo/plugins.py).
 
 ---
 
@@ -370,6 +378,8 @@ head:
     width: 64
 ```
 
+The source checkout ships this head as `components/heads/example_tanh.py`. Wheels omit it; copy the file into your project's `components/heads/` directory to use it from an installed package.
+
 ### 2. A Python package in a project component directory
 
 Keep related code and resources in one package and expose its public components through `COMPONENTS` in the package entry.
@@ -426,7 +436,7 @@ puzuo components update
 puzuo components check
 
 # 5. Confirm your recipes are still compatible
-puzuo check ./recipes/order-review/model.yaml
+puzuo check ./recipes/review/model.yaml
 ```
 
 For `update`'s merge strategy, see the [Command Manual](commands.md#components--manage-project-components). The core promise: **files you modified are never overwritten automatically**; conflicting files are kept as-is for you to handle.
@@ -447,14 +457,7 @@ Pruning removes a local copy only when Puzuo drops the corresponding bundled com
 
 ## Interface versions
 
-Artifacts record a separate interface version for each of the five execution stages. The `tasks` and `backbones` entries refer to framework code.
-
-| Group | Version |
-| --- | --- |
-| `backbones` | 1 |
-| `heads` | 1 |
-| `tasks` | 1 |
-| `templates` | 1 |
+All 31 groups currently use interface version 1. See [kinds.py](../../puzuo/core/kinds.py) for the authoritative list. Python components declare `interface_version = 1`.
 
 Version numbers are written into artifact records. Loading an old artifact checks whether the version is still supported; a mismatch refuses to load rather than forcing a run — avoiding interpreting old weights with a component whose semantics have changed.
 
@@ -467,3 +470,29 @@ This means: **interface version changes are breaking**. If an interface version 
 - Configurable options of each built-in component → [Configuration Reference](reference.md)
 - All `components` subcommands → [Command Manual](commands.md#components--manage-project-components)
 - How component source is fingerprinted → [Artifacts & Deployment](artifacts.md)
+
+## Write an exporter
+
+Copy the [working TorchScript example](../../examples/exporter/components/exporters/traced.py) to `components/exporters/traced.py` in your project. Keep the module-level `COMPONENTS` mapping and declare `interface_version = 1`. Discovery reads literal declarations. Selection and export execute Python, so install only trusted components.
+
+```bash
+mkdir -p components/exporters
+cp examples/exporter/components/exporters/traced.py components/exporters/
+puzuo components show exporters/traced
+puzuo export outputs/review/v1 --format traced --format-options '{"freeze":true}' --verify --bundle
+```
+
+The example handles independent questions with causal attention. After training the base recipe, the command publishes the native package and `traced/classifier.pt` under `outputs/review/v1/export-traced/`. Load the latter with `torch.jit.load`. Select the plugin before training with `export: {format: {name: traced, freeze: true}, verify: true}`. Python users can call `api.export(run, format="traced", format_options={"freeze": True}, verify=True)`.
+
+### Choose an interface
+
+| `export_kind` | Required method | Use case |
+| --- | --- | --- |
+| `native` (default) | `save(save_merged, arguments, options)` | Call `save_merged(**arguments)` to adjust native sharding or add files. Existing v1 plugins keep this interface. |
+| `portable` | `convert(context, options)` | Read `context.native` and write a standalone artifact in the existing `context.output` subdirectory. Verification also requires `load_logits`. |
+| `checkpoint` | `save_checkpoint(context, options)` | Create `context.output` and write files from `context.checkpoint`. Excludes verification, samples, averaging and quantization. |
+
+- Declare `parameters` for type, range, required-field and default checks. Optionally implement `validate(options)` for cross-field constraints, `validate_plan(spec, training, options)` for structure checks and `preflight(definition, options)` for dependency checks before loading weights. Raise `ValueError` with the field and a remedy. The workbench filters by static declarations. Runtime checks still apply.
+- Import `ExportContext` from `puzuo.plugins` to inspect the fields. Set `classifier = True` to use `context.classifier()` for CPU inference within the [HF/ONNX support matrix](training-export.md#choose-a-portable-format). Pass tensors in the module's `inputs` order. Other architectures can supply their own conversion from the native package.
+- `load_logits(folder, options)` must reload the new artifact and return a callable accepting the keyword tensors described in the linked input contract. Return finite CPU floating-point logits shaped [questions, all answer rows]. Puzuo handles row slicing, calibration, comparisons, manifests and publication. Only expose this hook for models matching that contract. Conversion, reload or threshold failures block publication.
+- Training snapshots retain the selected implementation and options. Overriding parameters on the same exporter uses the snapshot. Selecting another format resolves it in the current project. Restrict writes to staging and avoid symlinks. See [packaging components](../../examples/component-pack/README.md) for distribution.

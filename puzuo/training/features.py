@@ -7,13 +7,17 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import local
+from weakref import finalize
 
 import torch
 import torch.distributed as dist
 
 from ..cache import cache_root
+from ..core.structure import layer_width
 from ..core.readouts import reads_candidates
 from ..core.scoring import read_hidden
+from ..recipe.fingerprints import stage_components
 from ..core.settings import DEFAULT_FORWARD_TOKEN_BUDGET
 from .batching import collate_training
 from .sampling import training_batches
@@ -37,7 +41,10 @@ def feature_path(saved, plan, rows, backend, amp, device, schedule, split):
         "layout": plan.spec.get("question_layout", "independent"),
         "attention": plan.template.attention,
         "readout": plan.spec["components"]["readout"],
+        "auxiliary_weights": saved.get("auxiliary_weights"),
+        "layers": plan.spec["components"]["head"].get("graph", {}).get("layers"),
         "preparation": saved["preparation"],
+        "extraction_components": stage_components(plan.spec, "features"),
         "gpu_capability": torch.cuda.get_device_capability(device)
         if device.type == "cuda"
         else None,
@@ -51,6 +58,26 @@ def feature_path(saved, plan, rows, backend, amp, device, schedule, split):
     return cache_root() / "features" / (key + ".sqlite3")
 
 
+class _Reader(local):
+    """One immutable SQLite handle per worker, never serialized with the dataset."""
+
+    def __init__(self):
+        self.pid = None
+
+    def open(self, path):
+        if self.pid != os.getpid():
+            db = sqlite3.connect(
+                path.resolve().as_uri() + "?mode=ro&immutable=1",
+                uri=True,
+                check_same_thread=False,
+            )
+            db.execute("PRAGMA mmap_size=67108864")
+            self.db = db
+            self.pid = os.getpid()
+            finalize(self, db.close)
+        return self.db
+
+
 class FeatureRows:
     def __init__(self, rows, path, width, candidates):
         self.rows, self.path, self.width, self.candidates = (
@@ -60,6 +87,10 @@ class FeatureRows:
             candidates,
         )
         self.metadata, self.joint_units = rows.metadata, rows.joint_units
+        self._reader = None
+
+    def __getstate__(self):
+        return {**self.__dict__, "_reader": None}
 
     def __len__(self):
         return len(self.rows)
@@ -70,20 +101,18 @@ class FeatureRows:
     def __getitems__(self, indices):
         indices = list(indices)
         rows = []
-        with closing(
-            sqlite3.connect(
-                self.path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True
-            )
-        ) as db:
-            # Keep each query below SQLite's historical 999 bind-parameter limit.
-            unique = list(dict.fromkeys(indices))
-            found: dict[int, dict[int, tuple[str, bytes]]] = {}
-            for start in range(0, len(unique), 900):
-                keys = unique[start : start + 900]
-                placeholders = ",".join("?" for _ in keys)
-                query = f"SELECT idx, paired, metadata, value FROM features WHERE idx IN ({placeholders})"
-                for idx, paired, metadata, blob in db.execute(query, keys):
-                    found.setdefault(idx, {})[paired] = metadata, blob
+        if self._reader is None:
+            self._reader = _Reader()
+        db = self._reader.open(self.path)
+        # Keep each query below SQLite's historical 999 bind-parameter limit.
+        unique = list(dict.fromkeys(indices))
+        found: dict[int, dict[int, tuple[str, bytes]]] = {}
+        for start in range(0, len(unique), 900):
+            keys = unique[start : start + 900]
+            placeholders = ",".join("?" for _ in keys)
+            query = f"SELECT idx, paired, metadata, value FROM features WHERE idx IN ({placeholders})"
+            for idx, paired, metadata, blob in db.execute(query, keys):
+                found.setdefault(idx, {})[paired] = metadata, blob
         for idx in indices:
             entries = found.get(idx, {})
             if not entries or entries.keys() != (
@@ -155,6 +184,9 @@ def extract_features(path, rows, model, plan, device, amp, settings, *, schedule
                     device,
                     attention=template.attention,
                     readout=template.readout_impl,
+                    layers=plan.spec["components"]["head"]
+                    .get("graph", {})
+                    .get("layers"),
                     positions=positions,
                     packed=packed,
                     bf16_autocast=amp,
@@ -177,6 +209,10 @@ def extract_features(path, rows, model, plan, device, amp, settings, *, schedule
                         "type",
                         "num_options",
                         "target",
+                        "weight",
+                        "difficulty",
+                        "teacher_logits",
+                        "teacher_hidden",
                         "origin",
                         "option_keys",
                         "original_type",
@@ -284,7 +320,7 @@ def frozen_rows(saved, plan, rows, backend, amp, distributed, load, *, split="tr
         distributed.world > 1
         and int(os.environ.get("LOCAL_WORLD_SIZE", "0")) == distributed.world
     ):
-        paths = [None] * distributed.world
+        paths: list[str | None] = [None] * distributed.world
         dist.all_gather_object(paths, str(path))
         if len(set(paths)) == 1:
             reused = parallel_features(
@@ -293,7 +329,7 @@ def frozen_rows(saved, plan, rows, backend, amp, distributed, load, *, split="tr
             return FeatureRows(
                 rows,
                 path,
-                plan.backbone_config.hidden_size,
+                layer_width(plan.spec, plan.backbone_config.hidden_size),
                 reads_candidates(plan.template.readout_impl),
             ), reused
     reused = path.is_file()
@@ -316,6 +352,6 @@ def frozen_rows(saved, plan, rows, backend, amp, distributed, load, *, split="tr
     return FeatureRows(
         rows,
         path,
-        plan.backbone_config.hidden_size,
+        layer_width(plan.spec, plan.backbone_config.hidden_size),
         reads_candidates(plan.template.readout_impl),
     ), reused

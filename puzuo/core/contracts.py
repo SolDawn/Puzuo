@@ -1,10 +1,7 @@
 """The resolved assembly contract shared by the five model components."""
 
 from dataclasses import dataclass, field, replace
-from textwrap import indent
-
-import yaml  # type: ignore[import-untyped]
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable
 
 from .extensions import COMPONENT_GROUPS, INTERFACE_VERSIONS
 
@@ -70,7 +67,9 @@ class Conflict:
     component: str
     message: str
     missing: tuple[str, ...] = ()
-    alternatives: tuple[tuple[Mapping[str, Any], str], ...] = ()
+    fields: tuple[str, ...] = ()
+    expected: int | None = None
+    actual: int | None = None
 
     @classmethod
     def rule(
@@ -80,9 +79,9 @@ class Conflict:
         message: str,
         *,
         missing: Iterable[str] = (),
-        alternatives: Iterable[tuple[Mapping[str, Any], str]] = (),
+        fields: Iterable[str] = (),
     ) -> "Conflict":
-        return cls(code, component, message, tuple(missing), tuple(alternatives))
+        return cls(code, component, message, tuple(missing), tuple(fields))
 
     def as_dict(self):
         return {
@@ -90,18 +89,33 @@ class Conflict:
             "component": self.component,
             "message": self.message,
             "missing": list(self.missing),
+            **({"fields": list(self.fields)} if self.fields else {}),
+            **(
+                {"expected": self.expected, "actual": self.actual}
+                if self.expected is not None
+                else {}
+            ),
         }
 
 
-def recipe_fragment(changes):
-    fragment: dict[str, Any] = {}
-    for key, value in changes.items():
-        section, dot, option = key.partition(".")
-        if dot:
-            fragment.setdefault(section, {})[option] = value
-        else:
-            fragment[section] = value
-    return fragment
+class WidthMismatch(ValueError):
+    """An operation can report widths without knowing its position in the recipe."""
+
+    def __init__(self, expected: int, actual: int):
+        self.expected = expected
+        self.actual = actual
+        super().__init__(f"expected width {expected}, received {actual}")
+
+    def at(self, index: int, key: str) -> Conflict:
+        path = f"projector.{index}.{key}"
+        return Conflict(
+            f"projector.{key}",
+            "projector",
+            f"{path}: {self}",
+            fields=(path,),
+            expected=self.expected,
+            actual=self.actual,
+        )
 
 
 @dataclass(frozen=True)
@@ -126,24 +140,23 @@ class Plan:
                 kind: component.as_dict() for kind, component in self.components.items()
             },
             "conflicts": [conflict.as_dict() for conflict in self.conflicts],
-            "alternatives": [
-                {
-                    "conflict": conflict.code,
-                    "changes": recipe_fragment(changes),
-                    "impact": impact,
-                }
-                for conflict in self.conflicts
-                for changes, impact in conflict.alternatives
-            ],
         }
 
 
-class DiagnosticError(ValueError):
-    """A failure with a machine-readable code and suggested configuration changes."""
+class AssemblyError(ValueError):
+    """Keep structured diagnostics available when an assembly cannot proceed."""
+
+    def __init__(self, report):
+        self.report = report
+        super().__init__(format_conflicts(report))
+
+
+class DiagnosticError(AssemblyError):
+    """A failure with a machine-readable code and the affected fields."""
 
     def __init__(self, conflict: Conflict):
         self.conflict = conflict
-        super().__init__(format_conflicts(Plan(conflicts=(conflict,)).report()))
+        super().__init__(Plan(conflicts=(conflict,)).report())
 
 
 def format_conflicts(report):
@@ -151,15 +164,4 @@ def format_conflicts(report):
     for conflict in report["conflicts"]:
         code = conflict["code"]
         lines.append(f"[{code}] {conflict['message']}")
-        for alternative in report["alternatives"]:
-            if alternative["conflict"] == code:
-                lines.append(f"  {alternative['impact']}")
-                lines.append(
-                    indent(
-                        yaml.safe_dump(
-                            alternative["changes"], sort_keys=False, allow_unicode=True
-                        ).rstrip(),
-                        "    ",
-                    )
-                )
     return "\n".join(lines)

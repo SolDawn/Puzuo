@@ -11,6 +11,7 @@ from ..core.settings import ATTENTION_MODES
 DATA_DEFAULTS = {
     "seed": None,
     "shuffle_choice": False,
+    "preprocess_workers": 0,
     "choice_pair_fraction": 0.0,
     "evaluation_pair_fraction": 0.0,
     "choice_strategy": "listwise",
@@ -53,8 +54,37 @@ TRAINING_DEFAULTS = {
 }
 LORA_OPTIONS = {"lora_variant", "lora_init", "lora_scaling", "lora_plus_lr_ratio"}
 OPTIONAL_TRAINING = LORA_OPTIONS | {
+    "best_model",
+    "schedule_name",
+    "layer_decay",
+    "workers",
+    "oom_retries",
+    "early_stopping",
     "task_weights",
     "parallelism",
+    "cpu_offload",
+    "zero_stage",
+    "strategy",
+    "objective",
+    "memory_utilization",
+    "plan_trials",
+    "plan_steps",
+    "parameter_groups",
+    "multi_task",
+    "diagnostics",
+    "ema_decay",
+    "swa_start",
+    "compile",
+    "prefetch_factor",
+    "bucket_window",
+    "export_verify",
+    "export_average",
+    "export_bundle",
+    "export_target",
+    "export_dynamic_axes",
+    "export_sequence_length",
+    "export_precision",
+    "export_exclude",
     "optimize_for",
     "max_batch_tokens",
     "cosine_warmup_ratio",
@@ -91,7 +121,16 @@ class Experiment:
     def base_path(self):
         path = self.components["backbone"]["path"]
         if path is None:
-            raise ValueError("set backbone.path to your local checkpoint directory")
+            from ..core.contracts import Conflict, DiagnosticError
+
+            raise DiagnosticError(
+                Conflict(
+                    "backbone.missing",
+                    "backbone",
+                    "set backbone.path to your local checkpoint directory",
+                    fields=("backbone.path",),
+                )
+            )
         return path
 
 
@@ -127,6 +166,8 @@ def component(raw, name, defaults):
 def definition(path, *, content=None):
     import yaml
 
+    from .formatting import resolve_exponents
+
     text = (path.read_bytes() if content is None else content).decode("utf-8")
 
     class UniqueKeyLoader(yaml.SafeLoader):
@@ -159,16 +200,32 @@ def definition(path, *, content=None):
                         ) from exc
             super().flatten_mapping(node)
 
+    resolve_exponents(UniqueKeyLoader)
     try:
         value = yaml.load(text, Loader=UniqueKeyLoader)
     except yaml.YAMLError as exc:
-        raise ValueError(f"{path}: invalid component configuration") from exc
+        mark = getattr(exc, "problem_mark", None)
+        where = f"{path}:{mark.line + 1}:{mark.column + 1}" if mark else str(path)
+        problem = getattr(exc, "problem", None) or "invalid YAML"
+        raise ValueError(
+            f"{where}: invalid component configuration: {problem}"
+        ) from exc
     if not isinstance(value, dict):
         raise ValueError(f"{path}: expected a component mapping")
     return value
 
 
+def layout_attention_modes(layout):
+    return (
+        ("causal", "bidirectional")
+        if layout == "joint"
+        else ("causal", "prefix", "blocks")
+    )
+
+
 def model_config(raw, directory):
+    from ..core.contracts import Conflict, DiagnosticError
+
     if not isinstance(raw, dict):
         raise ValueError("model must be a mapping")
     joint = raw.get("question_layout") == "joint"
@@ -178,10 +235,18 @@ def model_config(raw, directory):
         return {**raw, "backbone": backbone}
     if backbone["attention"] not in ATTENTION_MODES:
         raise ValueError("invalid backbone.attention")
-    if joint and backbone["attention"] not in ("causal", "bidirectional"):
-        raise ValueError("joint layout requires causal or bidirectional")
-    if not joint and backbone["attention"] == "bidirectional":
-        raise ValueError("bidirectional requires joint layout")
+    modes = layout_attention_modes(raw.get("question_layout"))
+    if backbone["attention"] not in modes:
+        raise DiagnosticError(
+            Conflict.rule(
+                "backbone.layout",
+                "backbone",
+                "joint layout requires causal or bidirectional"
+                if joint
+                else "bidirectional requires joint layout",
+                fields=("question_layout", "backbone.attention"),
+            )
+        )
     return {**raw, "backbone": backbone}
 
 
@@ -195,19 +260,14 @@ def resolve_training_mode(training, explicit):
                 "omit training.backbone_tuning when training.trainable is head"
             )
         training["backbone_tuning"] = None
-    elif training["backbone_tuning"] not in ("lora", "full"):
-        raise ValueError("training.backbone_tuning must be lora or full")
+    from ..core.tuning import Lifecycle
+
+    tuner = Lifecycle(training["backbone_tuning"])
     if training["backbone_tuning"] != "lora" and (
         unused := sorted(explicit.keys() & LORA_OPTIONS)
     ):
         raise ValueError(f"training.{unused[0]} requires backbone_tuning: lora")
-    strategy = training.get("parallelism", "auto")
-    if strategy not in ("auto", "ddp", "fsdp") or (
-        strategy == "fsdp" and training["backbone_tuning"] != "full"
-    ):
-        raise ValueError(
-            "training.parallelism accepts auto, ddp or fsdp; fsdp requires backbone_tuning: full"
-        )
+    validate_parallelism(training, tuner)
     variant = training.get("lora_variant", "standard")
     init = training.get("lora_init", "default")
     if variant not in ("standard", "dora"):
@@ -230,6 +290,9 @@ def resolve_training_mode(training, explicit):
         raise ValueError(
             "training.lora_variant: dora requires default initialization and does not support lora_plus_lr_ratio"
         )
+    from .controls import check_adapter_export
+
+    check_adapter_export(training, tuner)
 
 
 def validate_task_weights(training, types):
@@ -268,6 +331,9 @@ def recipe_data(raw, directory):
             or not 0 <= fraction <= 1
         ):
             raise ValueError(f"data.{key} must be between 0 and 1")
+    workers = data["preprocess_workers"]
+    if type(workers) is not int or not 0 <= workers <= 64:
+        raise ValueError("data.preprocess_workers must be an integer from 0 to 64")
     if type(data["shuffle_choice"]) is not bool:
         raise ValueError("data.shuffle_choice must be boolean")
     if data["seed"] is not None and type(data["seed"]) is not int:
@@ -283,12 +349,35 @@ def experiment_settings(raw, directory, components, *, default_output):
     training = section(raw, "training", TRAINING_DEFAULTS, OPTIONAL_TRAINING)
     if type(training.get("export_include_component_code", False)) is not bool:
         raise ValueError("training.export_include_component_code must be boolean")
+    from .controls import controls, OBJECTIVES
+
+    controls(training)
+    from .controls import verification
+
+    checks = verification(training.get("export_verify", False))
+    if checks["enabled"] and not data_files.get(checks["split"]):
+        raise ValueError(f"export.verify requires data.{checks['split']}")
+    if training.get("export_precision") in ("awq", "gptq") and not data_files.get(
+        "calibration"
+    ):
+        raise ValueError("GPTQ/AWQ require data.calibration")
     explicit = raw.get("training", {})
+    from ..runs.selection import configure_selection
+
+    for option, maximum in (("oom_retries", 8), ("workers", 64)):
+        value = training.get(option, 0)
+        if type(value) is not int or not 0 <= value <= maximum:
+            raise ValueError(
+                f"training.{option} must be an integer from 0 to {maximum}"
+            )
+    configure_selection(training, components["types"])
     validate_task_weights(training, components["types"])
     resolve_training_mode(training, explicit)
     if "optimize_for" in training:
-        if training["optimize_for"] not in ("memory", "balanced", "speed"):
-            raise ValueError("training.optimize_for must be memory, balanced, or speed")
+        if training["optimize_for"] not in OBJECTIVES:
+            raise ValueError(
+                "training.optimize_for must be memory, balanced, speed, stable or quality"
+            )
         training["automatic_options"] = sorted(
             {
                 "bf16_autocast",
@@ -310,21 +399,7 @@ def experiment_settings(raw, directory, components, *, default_output):
     if deployment["choice_strategy"] not in ("listwise", "pointwise"):
         raise ValueError("deployment.choice_strategy must be listwise or pointwise")
     if components.get("question_layout") == "joint":
-        if (
-            data["choice_strategy"] != "listwise"
-            or deployment["choice_strategy"] != "listwise"
-        ):
-            raise ValueError(
-                "joint layout scores the original questions and requires listwise choice"
-            )
-        if (
-            training["shared_prefix_training"]
-            or data["choice_pair_fraction"]
-            or data["evaluation_pair_fraction"]
-        ):
-            raise ValueError(
-                "joint layout uses whole requests and does not support shared_prefix_training or choice pairs"
-            )
+        validate_joint_options(data, deployment, training)
     return Experiment(
         data,
         training,
@@ -334,3 +409,107 @@ def experiment_settings(raw, directory, components, *, default_output):
         deployment=deployment,
         snapshot_prepared=snapshot_prepared,
     )
+
+
+def validate_joint_options(data, deployment, training):
+    from ..core.contracts import Conflict, DiagnosticError
+
+    from ..core.catalog import plugin
+
+    sampler, _ = plugin("samplers", "random")
+    if getattr(sampler, "stream", None):
+        raise ValueError(
+            "streaming requires independent questions. Switch question_layout to independent or select another sampler."
+        )
+    incompatible = []
+    reasons = []
+    for name, settings in (("data", data), ("deployment", deployment)):
+        if settings["choice_strategy"] != "listwise":
+            incompatible.append(f"{name}.choice_strategy")
+    if incompatible:
+        reasons.append(
+            "joint layout scores the original questions and requires listwise choice"
+        )
+    if (
+        training["shared_prefix_training"]
+        or data["choice_pair_fraction"]
+        or data["evaluation_pair_fraction"]
+    ):
+        reasons.append(
+            "joint layout uses whole requests and does not support shared_prefix_training or choice pairs"
+        )
+        if training["shared_prefix_training"]:
+            incompatible.append("training.shared_prefix_training")
+        for key in ("choice_pair_fraction", "evaluation_pair_fraction"):
+            if data[key]:
+                incompatible.append(f"data.{key}")
+    if incompatible:
+        raise DiagnosticError(
+            Conflict.rule(
+                "layout.joint",
+                "template",
+                ". ".join(reasons),
+                fields=("question_layout", *incompatible),
+            )
+        )
+
+
+def validate_parallelism(training, tuner):
+    strategy = training.get("parallelism", "auto")
+    if strategy not in ("auto", "ddp", "fsdp", "deepspeed") or (
+        strategy == "fsdp" and not getattr(tuner, "supports_fsdp", False)
+    ):
+        raise ValueError(
+            "training.parallelism accepts auto, ddp, fsdp or deepspeed; fsdp requires a compatible full or LoRA tuner"
+        )
+    from ..core.catalog import plugin
+
+    validate_zero(training, tuner, strategy)
+    sampler, _ = plugin("samplers", "random")
+    if getattr(sampler, "stream", None) and (
+        training["trainable"] == "head" or training.get("workers")
+    ):
+        raise ValueError(
+            "data.sampler streaming requires a trainable backbone and training.workers: 0"
+        )
+    if training.get("shared_prefix_training") and (
+        getattr(sampler, "stream", None) or getattr(sampler, "ordered_batches", False)
+    ):
+        raise ValueError("this sampler is incompatible with shared-prefix batching")
+    optimizer, _ = plugin("optimizers", "adamw")
+    if strategy == "fsdp" and not getattr(optimizer, "supports_fsdp", True):
+        raise ValueError("selected optimizer does not support FSDP. Use DDP or AdamW.")
+    if "layer_decay" in training:
+        decay = training["layer_decay"]
+        if (
+            training["trainable"] == "head"
+            or type(decay) not in (float, int)
+            or not 0 < decay <= 1
+        ):
+            raise ValueError(
+                "optimizer.layer_decay requires a trainable backbone and a rate in (0, 1]"
+            )
+    offload = training.get("cpu_offload", False)
+    if type(offload) is not bool or (offload and strategy != "fsdp"):
+        raise ValueError(
+            "cpu_offload must be boolean and requires distributed.strategy: fsdp"
+        )
+    if offload and training.get("fused_adamw"):
+        raise ValueError("cpu_offload requires fused_adamw: false")
+
+
+def validate_zero(training, tuner, strategy):
+    if strategy != "deepspeed":
+        if "zero_stage" in training:
+            raise ValueError("distributed.zero_stage needs strategy: deepspeed")
+        return
+    from ..core.registry import dependency_versions
+
+    dependency_versions(["deepspeed>=0.18"])
+    stage = training.get("zero_stage", 2)
+    if type(stage) is not int or stage not in (1, 2, 3):
+        raise ValueError("distributed.zero_stage must be 1, 2 or 3")
+    if hasattr(tuner, "after_step"):
+        raise ValueError(
+            "adaptive rank allocation needs unpartitioned gradients. Use DDP."
+        )

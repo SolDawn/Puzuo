@@ -19,6 +19,33 @@ from puzuo.core.pointwise import expand_pointwise, restore_choices
 
 
 class PublicInterfaceTests(unittest.TestCase):
+    def test_recipe_diagnostics_locate_merged_keys_and_yaml_syntax_errors(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "model.yaml"
+
+            def check(source):
+                path.write_text(source)
+                with (
+                    redirect_stdout(StringIO()) as output,
+                    redirect_stderr(StringIO()) as diagnostics,
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    main(["check", str(path), "--scope", "recipe", "--json"])
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(json.loads(output.getvalue())["ok"])
+                self.assertEqual(path.read_text(), source)
+                return diagnostics.getvalue()
+
+            inherited = "backbone:\n  <<: {path: absent}\n"
+            self.assertRegex(check(inherited), r"line 2\s+backbone.path: absent")
+            message = check(inherited + "  path: replacement\n")
+            self.assertIn("[backbone.missing]", message)
+            self.assertRegex(message, r"line 3\s+backbone.path: replacement")
+            self.assertNotIn("absent", message)
+            syntax = check("backbone:\n  path: [invalid}\n")
+            self.assertIn("model.yaml:2:17", syntax)
+            self.assertNotIn("Traceback", syntax)
+
     def test_component_package_outlives_cached_factory_only_while_in_use(self):
         import gc
         from copy import copy
@@ -46,6 +73,33 @@ class PublicInterfaceTests(unittest.TestCase):
         self.assertFalse(directory.exists())
         self.assertNotIn(package, sys.modules)
         self.assertNotIn(f"{package}.helper", sys.modules)
+
+    def test_backbone_snapshots_are_isolated_by_family(self):
+        from puzuo.core import catalog
+        from puzuo.core.backbones import BUILTINS
+
+        snapshots = {}
+        for name, adapter in BUILTINS.items():
+            code = catalog.registered_code(
+                catalog.BUNDLED_COMPONENTS, "backbones", name
+            )
+            family = adapter.model_types[0]
+            self.assertEqual(
+                code.entry.relative_to(catalog.BUNDLED_COMPONENTS / "backbones")
+                .parts[0]
+                .removesuffix(".py"),
+                family,
+            )
+            self.assertEqual(
+                snapshots.setdefault(family, code.fingerprint()), code.fingerprint()
+            )
+            self.assertEqual(
+                set(code.manifest()["files"]),
+                {"__init__.py", "kernels.py"}
+                if family == "qwen3_5"
+                else {"__init__.py"},
+            )
+        self.assertEqual(len(set(snapshots.values())), len(snapshots))
 
     def test_core_list_matches_framework_registries(self):
         from puzuo.core.backbones import BUILTINS
@@ -172,20 +226,25 @@ class PublicInterfaceTests(unittest.TestCase):
             from puzuo.core.component_manifest import init_components
 
             init_components(root / "components", BUNDLED_COMPONENTS)
-            (root / "components/readouts").mkdir()
             (root / "components/readouts/shadow.py").write_text(
                 'COMPONENTS = {"question-mean": object, "custom-mean": object}\n'
                 'raise RuntimeError("should not load")\n'
             )
             model = root / "model.yaml"
             for config, match in (
-                ("readout: custom-mean", "unknown Puzuo readout"),
-                ("head: external", "heads/external was not found"),
+                ("readout: custom-mean", "should not load"),
+                (
+                    "readout: question-last\nhead: external",
+                    "heads/external was not found",
+                ),
             ):
                 model.write_text(config)
                 with self.assertRaisesRegex(ValueError, match):
                     load_model(model, require_train=False)
             model.write_text("readout: question-mean")
+            with self.assertRaisesRegex(ValueError, "multiple implementations"):
+                load_model(model, require_train=False)
+            (root / "components/readouts/shadow.py").unlink()
             selected = load_model(model, require_train=False)
             self.assertEqual(
                 selected.experiment.components["readout"]["type"], "question-mean"
@@ -200,7 +259,7 @@ class PublicInterfaceTests(unittest.TestCase):
                 main(["components", "list", "--kind", "readouts", "--json"])
             self.assertEqual(
                 {row["name"]: row["source"] for row in json.loads(listing.getvalue())},
-                dict.fromkeys(READOUTS, "core"),
+                dict.fromkeys(READOUTS, "project"),
             )
 
     def test_template_and_schema_packaged(self):
@@ -218,8 +277,8 @@ class PublicInterfaceTests(unittest.TestCase):
             redirect_stdout(StringIO()) as output,
             patch.object(Path, "cwd", return_value=Path(directory)),
         ):
-            main(["components", "list", "--kind", "templates"])
-        names = {line.split()[1] for line in output.getvalue().splitlines()[1:]}
+            main(["components", "list", "--kind", "templates", "--json"])
+        names = {row["name"] for row in json.loads(output.getvalue())}
         self.assertTrue({"independent", "joint"} <= names)
         schema = json.loads(
             files("puzuo.schemas")
@@ -247,14 +306,17 @@ class PublicInterfaceTests(unittest.TestCase):
         )
         self.assertCountEqual(
             recipe["data"]["properties"],
-            DATA_DEFAULTS.keys() | set(DATA_SPLITS) | {"snapshot_prepared"},
+            DATA_DEFAULTS.keys()
+            | set(DATA_SPLITS)
+            | {"snapshot_prepared", "source", "processors", "sampler", "collator"},
         )
-        self.assertCountEqual(recipe["types"]["items"]["enum"], CORE_TASKS)
+        self.assertEqual(recipe["types"], recipe["tasks"])
+        self.assertEqual(recipe["tasks"]["items"], {"$ref": "#/$defs/componentName"})
         self.assertCountEqual(
             recipe["backbone"]["properties"]["attention"]["enum"], ATTENTION_MODES
         )
         self.assertCountEqual(
-            schema["$defs"]["question"]["properties"]["type"]["enum"], CORE_TASKS
+            schema["$defs"]["question"]["properties"]["type"]["examples"], CORE_TASKS
         )
 
     def test_backbone_profile_uses_checkpoint_model_type(self):
@@ -422,6 +484,7 @@ class PublicInterfaceTests(unittest.TestCase):
         declared = sum(
             len(component_names(path)) if group in PYTHON_GROUPS else 1
             for group in SUFFIXES
+            if group in ("templates", "heads", "labels")
             for path in component_entries(BUNDLED_COMPONENTS, group)
             if path.relative_to(BUNDLED_COMPONENTS).as_posix()
             in DEFAULT_COMPONENT_FILES
@@ -457,10 +520,7 @@ class PublicInterfaceTests(unittest.TestCase):
             cases["candidate-prefix"]["expected_conflicts"],
             ["readout.candidate_attention"],
         )
-        self.assertIn(
-            {"backbone": {"attention": "causal"}},
-            [item["changes"] for item in cases["candidate-prefix"]["alternatives"]],
-        )
+        self.assertNotIn("alternatives", cases["candidate-prefix"])
         self.assertEqual(
             cases["project-candidate-head-needs-backbone"]["conflicts"][0]["missing"],
             ["backbone.packed"],
@@ -529,7 +589,7 @@ class PublicInterfaceTests(unittest.TestCase):
             self.assertIn("{{ input.material }}", template.read_text())
 
     def test_deployment_commands_are_not_registered(self):
-        for command in ("init", "serve", "predict", "verify"):
+        for command in ("serve", "predict", "verify"):
             with self.subTest(command=command), redirect_stderr(StringIO()):
                 with self.assertRaises(SystemExit) as error:
                     main([command])

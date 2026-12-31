@@ -1,19 +1,22 @@
 """Export a trained run into a self-contained Puzuo checkpoint."""
 
 import argparse
+from contextlib import redirect_stdout
 import json
 import math
 import sys
 
-from transformers import AutoTokenizer
 
 from .artifacts.adapter import checkpoint_id, load_checkpoint_model
-from .artifacts.deployment import deployment_config
+from .artifacts.deployment import check_destination, deployment_config
 from .artifacts.merged import save_merged
 from .cache import cache_session
-from .core.backbones import runtime_device
+from .cli.terminal import fields, heading, location, quiet_progress, section
+from .core.kinds import RUNTIME_GROUPS
+from .core.backbones import local_tokenizer, runtime_device
 from .core.catalog import using_components
-from .core.quantization import int8_config, quantize_backbone
+from .core.quantization import for_export
+from .artifacts.formats import export_directory
 from .core.templates import DecisionPrompt
 from .runs.checkpoints import run_checkpoint
 from .runs.snapshot import (
@@ -31,38 +34,78 @@ def main(argv=None, *, prog=None):
     parser = export_arguments(prog)
     args = parser.parse_args(argv) if not isinstance(argv, argparse.Namespace) else argv
     try:
-        directory, checkpoint = run_checkpoint(args.directory)
-        definition = read_definition(directory)
-        args.output = args.output or directory / (
-            "export-int8" if args.quantization else "export"
+        directory, checkpoint = run_checkpoint(
+            args.directory, best=getattr(args, "best", False)
         )
+        definition = read_definition(directory)
+        requested = getattr(args, "format", None)
+        folder = export_directory(requested, args.quantization)
+        overrides = getattr(args, "format_options", None)
+        if overrides is not None:
+            overrides = json.loads(overrides)
+            if not isinstance(overrides, dict):
+                raise ValueError("--format-options expects a JSON object")
+        args.output = args.output or directory / folder
+        check_destination(args.output)
         args.base = run_base(definition, args.base, verify_weights=args.verify_weights)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
-    if args.output.exists():
-        parser.error(f"output already exists: {args.output}")
     if args.evaluation is not None and not args.evaluation.is_file():
         parser.error(f"evaluation report does not exist: {args.evaluation}")
     try:
         component_code = run_components(directory, definition)
         report = json.loads(args.evaluation.read_text()) if args.evaluation else None
         device = runtime_device(args.device)
-        print(f"Exporting on {device}", file=sys.stderr)
-        export_checkpoint(
-            checkpoint,
-            args.base,
-            args.output,
-            device,
-            definition,
-            component_code,
-            report=report,
-            uncalibrated=args.uncalibrated,
-            sample=args.sample,
-            quantization=args.quantization,
-            include_component_code=getattr(args, "include_component_code", False),
-        )
+        if sys.stdout.isatty():
+            print(heading("Export", definition["name"]))
+            print(fields("Checkpoint", location(checkpoint)))
+            print(
+                fields(
+                    "Runtime",
+                    device,
+                    args.quantization
+                    or next(
+                        (n for g, n in component_code if g == "quantizers"),
+                        "unquantized",
+                    ),
+                ),
+                flush=True,
+            )
+        with redirect_stdout(sys.stderr), quiet_progress():
+            method, temperatures = export_checkpoint(
+                checkpoint,
+                args.base,
+                args.output,
+                device,
+                definition,
+                component_code,
+                precision=getattr(args, "precision", None),
+                verify=getattr(args, "verify", None),
+                bundle=getattr(args, "bundle", None),
+                average=getattr(args, "average", None),
+                target=requested,
+                format_options=overrides,
+                report=report,
+                uncalibrated=args.uncalibrated,
+                sample=args.sample,
+                quantization=args.quantization,
+                include_component_code=getattr(args, "include_component_code", False),
+            )
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as exc:
         parser.error(str(exc))
+    if sys.stdout.isatty():
+        print(fields("Tasks", ", ".join(definition["decision"]["types"])))
+        print(fields("Calibration", method.replace("_", " ")))
+        print(fields("Temperature", *(f"{k} {v:.4g}" for k, v in temperatures.items())))
+        if args.sample:
+            print(fields("Sample", "passed", location(args.sample)))
+        verification = args.output / "reports" / "verification.json"
+        if verification.is_file():
+            print(fields("Verification", "passed", location(verification)))
+        print(section("Export complete"))
+        print(fields("Model", location(args.output)))
+    else:
+        print(f"Exported {args.output}")
 
 
 def report_temperatures(report, source_checkpoint, choice_strategy, digest, types):
@@ -95,6 +138,23 @@ def report_temperatures(report, source_checkpoint, choice_strategy, digest, type
 
 @cache_session()
 def export_checkpoint(
+    checkpoint, base, output, device, definition, component_code, **options
+):
+    from .artifacts.delivery import deliver
+
+    return deliver(
+        _export_checkpoint,
+        checkpoint,
+        base,
+        output,
+        device,
+        definition,
+        component_code,
+        **options,
+    )
+
+
+def _export_checkpoint(
     checkpoint,
     base,
     output,
@@ -102,17 +162,24 @@ def export_checkpoint(
     definition,
     component_code,
     *,
+    average=None,
     report=None,
     uncalibrated=False,
     sample=None,
     quantization=None,
     include_component_code=False,
 ):
+    if average and report is not None:
+        raise ValueError(
+            "averaged weights require fresh calibration without --evaluation"
+        )
     if type(include_component_code) is not bool:
         raise ValueError("include_component_code must be boolean")
-    if quantization not in (None, "int8"):
-        raise ValueError(f"unsupported export quantization: {quantization}")
-    quantization_config = int8_config() if quantization == "int8" else None
+    from .core.catalog import plugin
+
+    component_code, quantization, quantizer, quantizer_options = for_export(
+        component_code, quantization
+    )
     spec = dict(definition["decision"])
     calibration = definition["data"].get("calibration")
     digest = calibration["sha256"] if calibration and not uncalibrated else None
@@ -135,6 +202,7 @@ def export_checkpoint(
         "evaluation_report" if report is not None else "fitted" if digest else "unit"
     )
     provenance = {
+        "average": average,
         "run_id": definition["run_id"],
         "decision_sha256": definition["decision_sha256"],
         "checkpoint": source_checkpoint,
@@ -154,30 +222,45 @@ def export_checkpoint(
         "software": definition["software"],
     }
     # Merging weights performs no model forward and works without the training-time kernels.
+    from .core.tuning import Lifecycle
+
     with using_components(component_code):
+        tuner = Lifecycle(definition["training"]["backbone_tuning"])
+        conditioned = getattr(tuner, "runtime_required", False)
+        if conditioned and quantization:
+            raise ValueError(
+                "export this runtime adapter without post-training quantization"
+            )
         # The quantizer takes a CPU state dict. Restore full shards there directly
         # so exporting on a GPU never needs space for the entire FP32 backbone.
-        sharded_int8 = (
-            quantization_config is not None
-            and definition["training"]["backbone_tuning"] == "full"
+        restore_cpu = (
+            getattr(quantizer, "cpu_shard_restore", False)
+            and tuner.mode == "full"
             and (checkpoint / "shards").is_dir()
         )
-        restore_device = runtime_device("cpu") if sharded_int8 else device
+        restore_device = runtime_device("cpu") if restore_cpu else device
         model, head, profile = load_checkpoint_model(
             checkpoint,
             definition,
             restore_device,
             base,
             attention_backend="sdpa",
-            cpu_shard_restore=sharded_int8,
+            cpu_shard_restore=restore_cpu,
+            for_export=True,
         )
-        if sharded_int8:
+        from .artifacts.verification import apply_average
+
+        apply_average(model, head, checkpoint, average, definition, base)
+        auxiliaries = getattr(model, "puzuo_auxiliaries", ())
+        media = getattr(model, "puzuo_media", {})
+        if restore_cpu:
             head.module.to(device)
-        tokenizer = AutoTokenizer.from_pretrained(base, local_files_only=True)
-        if quantization_config is not None:
-            if definition["training"]["backbone_tuning"] == "lora":
-                model = model.merge_and_unload(safe_merge=True)
-            model = quantize_backbone(model, device, quantization_config)
+        tokenizer = local_tokenizer(base)
+        if quantizer is not None:
+            model = tuner.call("merge", model).eval()
+            model = quantizer.quantize(model, device, quantizer_options)
+            if media:
+                model.puzuo_media = media
             spec["deployment"]["quantization"] = quantization
         if digest and report is None:
             from .evaluate import calibration_temperatures
@@ -211,8 +294,12 @@ def export_checkpoint(
         if code := component_code.get(("heads", config["head"]["type"])):
             config["head"]["implementation_sha256"] = code.fingerprint()
         merged = model
-        if not quantization and definition["training"]["backbone_tuning"] == "lora":
-            merged = model.merge_and_unload(safe_merge=True).eval()
+        if not quantization:
+            merged = tuner.call("merge", model).eval()
+        if auxiliaries:
+            merged.puzuo_auxiliaries = auxiliaries
+        if media:
+            merged.puzuo_media = media
     if (
         merged.config.model_type != profile["model_type"]
         or merged.get_output_embeddings() is not None
@@ -220,20 +307,45 @@ def export_checkpoint(
         raise ValueError(
             f"expected a headless {profile['model_type']} decoder after merging"
         )
-    save_merged(
-        output,
-        merged,
-        tokenizer,
-        head.module,
-        config,
-        body,
-        component_code if include_component_code else {},
-        dependencies,
-        provenance,
-        sample=sample,
-        device=device,
-    )
-    print(f"Exported {output}")
+    runtime = {
+        k: c
+        for k, c in component_code.items()
+        if k[0] in RUNTIME_GROUPS or (conditioned and k[0] == "tuners")
+    }
+    config["implementations"] = {
+        f"{g}/{n}": {
+            "sha256": code.fingerprint(),
+            **({"origin": code.origin} if code.origin else {}),
+            "options": code.options or {},
+            "order": code.order,
+            "dependencies": code.dependencies or {},
+        }
+        for (g, n), code in runtime.items()
+    }
+    with using_components(component_code):
+        exporter, options = plugin("exporters", "merged")
+        if getattr(exporter, "export_kind", "native") == "portable":
+            from .core.catalog import default_plugin
+
+            exporter, options = default_plugin("exporters", "merged"), {}
+        exporter.save(
+            save_merged,
+            dict(
+                output=output,
+                backbone=merged,
+                tokenizer=tokenizer,
+                head=head.module,
+                config=config,
+                body=body,
+                code=runtime if include_component_code else {},
+                dependencies=dependencies,
+                provenance=provenance,
+                sample=sample,
+                device=device,
+            ),
+            options,
+        )
+    return method, temps
 
 
 if __name__ == "__main__":

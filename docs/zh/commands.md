@@ -1,8 +1,8 @@
 # 命令说明书
 
-[README](../../README.zh-CN.md) · [上手指南](guide.md) · [配置参考](reference.md) · [组件与扩展](components.md) · [产物与部署](artifacts.md)
+[文档目录](README.md) · [配方库](../../recipes/README.md) · [组件索引](catalog.md) · [配置](reference.md) · [English](../en/commands.md)
 
-`puzuo` 全部 命令的语法、参数、输出、退出码与排错。这一页可以当查询手册用。
+这里列出常用命令、参数和输出。运行 `puzuo --help` 查看完整命令列表，用 `puzuo export --help` 查看单条命令的选项。
 
 ---
 
@@ -10,14 +10,17 @@
 
 - [通用约定](#通用约定)
 - [命令总览](#命令总览)
+- [`init` · 交互式生成配方](#init--交互式生成配方)
 - [`components` · 管理组件目录](#components--管理组件目录)
 - [`inspect` · 体检原始数据](#inspect--体检原始数据)
+- [`plan` · 查看执行计划](#plan--查看执行计划)
 - [`check` · 校验配方并预览提示词](#check--校验配方并预览提示词)
+- [`analyze` · `profile` · `tune`](#analyze--profile--tune)
 - [`train` · 训练](#train--训练)
 - [`runs`](#runs)
 - [`cache`](#cache)
 - [`evaluate` · 评测与温度校准](#evaluate--评测与温度校准)
-- [`export` · 合并导出](#export--合并导出)
+- [`export` · 导出与验收](#export--导出与验收)
 - [`infer` · 本地推理](#infer--本地推理)
 - [退出码与错误约定](#退出码与错误约定)
 
@@ -47,10 +50,10 @@ pip install -e .
 `check --json` 把人类可读的过程信息写到 **stderr**，把机器可读报告写到 **stdout**。所以可以安全地重定向：
 
 ```bash
-puzuo check ./recipes/order-review/model.yaml --json > report.json
+puzuo check ./recipes/review/model.yaml --json > report.json
 ```
 
-`inspect`、`evaluate`、`infer` 均向 stdout 输出 JSON。`inspect` 和 `evaluate` 的 `--output FILE` 还会将结果保存到文件。
+交互终端中的 `evaluate` 显示指标表。使用 `--json`、管道或重定向时，stdout 输出完整 JSON。`inspect` 和 `infer` 始终输出 JSON。`inspect` 和 `evaluate` 可用 `--output FILE` 保存报告。设置环境变量 `NO_COLOR=1` 可关闭终端配色。
 
 ### Windows PowerShell
 
@@ -62,43 +65,88 @@ puzuo check ./recipes/order-review/model.yaml --json > report.json
 
 | 命令 | 一句话 | 需要权重 | 需要 GPU |
 | --- | --- | --- | --- |
+| `init` | 按数据和主干筛选组件，检查后生成配方 | 是 | 否 |
 | `components` | 浏览、校验、同步、新建组件目录 | 否 | 否 |
+| `extract-embeddings` | [从本地 safetensors 单独提取词嵌入和分词器](networks.md) | 是 | 否 |
 | `inspect` | 统计原始 JSONL 的标签分布与重复 | 否 | 否 |
+| `data` | 查看、渲染、拆分和转换数据集 | 否 | 否 |
+| `plan` | 解析组件、参数和执行路径 | 配置和分词器 | 否 |
+| `analyze` | 分析数据、参数、张量形状和资源需求 | 本地配置和分词器 | 否 |
+| `config` | 解析、比较配方或查看 Schema | 否 | 否 |
+| `profile`、`tune` | 试跑并比较训练参数 | 是 | 建议 |
+| `doctor` | 检查运行环境、设备、组件和存储 | 否 | 否 |
 | `check` | 校验组件兼容性，预览真实提示词与取分位置 | 是 | 否 |
 | `train` | 训练配方选定的参数 | 是 | 建议 |
 | `runs list/show` | 查找运行版本、查看已保存的产物 | 否 | 否 |
+| `runs tag/compare/report` | 注释、比较版本和导出报告 | 否 | 否 |
+| `sweep` | 预检与调度组合实验，生成排行榜 | 执行时需要 | 可选 |
+| `dashboard` | 启动 Web 工作台 | 仅训练与推理等操作需要 | 可选 |
+| `models` | 注册、查看本地版本化部署副本 | 否（使用导出目录） | 否 |
+| `serve` | 提供带动态批处理的本地推理服务 | 否（使用导出目录） | 否 |
+| `errors` | 筛选预测并对比多个模型的错例 | 否 | 否 |
 | `cache size/prune` | 统计和清理本机缓存 | 否 | 否 |
 | `evaluate` | 算指标、拟合温度、导出预测 | 是 | 建议 |
-| `export` | 合并权重成自包含部署目录 | 是 | 否 |
+| `export` | 导出模型或适配器，可选验收和打包 | 是 | 否 |
 | `infer` | 用合并模型跑一条请求 | 否（用合并目录） | 否 |
 
 首次使用时，按[快速开始](../../README.zh-CN.md#快速开始)下载权重，直接使用仓库里的 `recipes/example/model.yaml`。以下命令按顺序在仓库根目录执行。
 
 ```
-check → train → export → infer
+check → train → evaluate → export → infer
 ```
 
-需要统计标签时用 `inspect`，需要评测检查点时用 `evaluate`。训练会自动准备数据。
+需要统计标签时用 `inspect`，需要评测检查点时用 `evaluate`。训练会自动准备数据。`data`、`config`、`doctor`、`models` 和 `serve` 的用法见[平台与部署](platform.md)。
+
+---
+
+## `init` · 交互式生成配方
+
+```bash
+puzuo init
+# 也可以指定存放配方的目录
+puzuo init recipes/review
+puzuo train recipes/review/model.yaml
+```
+
+1. 选择配方目录，默认是 `recipes/my-model`。目录名用作模型名，已有的 `model.yaml` 不会被覆盖。
+2. 选择 `weights/` 下的主干，或输入本地权重目录。准备好配置、分词器和未量化权重。向导不会下载模型。向导会检查分词器的聊天模板、取分标记和词元位置支持，并在 `Unavailable` 中说明哪些选项不可用。
+3. 输入训练 JSONL，可选填验证 JSONL。输入路径相对于当前工作目录，保存时会转换成相对于配方目录的路径。
+4. 向导读取所有分片的题型和最大选项数，再按顺序筛选模板、读出、评分头、注意力模式和答案代号。题型可以扩充，必须覆盖数据中已有的题型。每步都列出可选项和不可选项。不可选项旁会说明原因，不能通过编号或名称选中。即使只有一个可选项，也要按 Enter 确认。
+5. 核对 YAML 和组件目录，输入 `y` 执行与 `puzuo check` 相同的训练前检查。检查会执行选中的 Python 组件，请只使用可信项目。通过后才会保存配方，默认训练一个 epoch。检查失败可以返回修改。
+
+在交互终端用 ↑ ↓ 选择、Enter 确认、Tab 补全路径，也可以输入编号或组件名。输入 `b` 回到上一次手动选择，输入 `q` 取消。最终确认时直接按 Enter 会取消。交互信息写入 stderr，成功后 stdout 只输出生成文件的绝对路径。
+
+例如，纯 `choice` 数据搭配 `independent` 和 `candidate-last` 时，可以选择 `linear`、`candidate-linear`、`candidate-mlp` 或 `candidate-set`。`mlp` 会列在 `Unavailable` 下，因为它需要每道题一个向量。下一步只有 `causal` 可选。如果验证集还含有 `score`，向导会在读出这一步说明为什么不能选 `candidate-last`。
+
+可选组件来自配方所在项目，无法静态解析的具名组件会列在不可选项中。用 `puzuo components check` 排查缺失项。`puzuo components init` 用于复制组件目录，创建配方时无需先运行它。
 
 ---
 
 ## `components` · 管理组件目录
 
-这组离线命令管理评分头、读出、模板和答案代号表。
+这组离线命令用于管理 31 类组件。
 
 ```bash
 puzuo components --help
+puzuo components packs --json
+puzuo components docs --lang zh
+puzuo config schema > model.schema.json
+puzuo doctor --verify-cache
 ```
+
+### 共享独立零件包
+
+`puzuo components pack examples/component-pack --output dist` 构建 wheel。`puzuo components inspect 包路径.whl --json` 在导入插件代码前检查接口、版本与依赖并生成来源锁定配置。使用 `puzuo components install 包路径.whl --sha256 可信摘要` 在当前环境离线安装。详见[打包与验证示例](../../examples/component-pack/README.md)。
 
 ### 项目根目录
 
-组件命令统一使用项目根目录的 `components/`。目录尚不存在时，`list` 和 `check` 查看内置组件，`new` 会先初始化整套组件。[目录查找规则](components.md#项目根目录)
+组件命令统一使用项目根目录的 `components/`。目录尚不存在时，`list`、`show`、`compatible` 和 `check` 查看内置组件，`new` 会先初始化整套组件。[目录查找规则](components.md#项目根目录)
 
 `list` 和 `check` 把实际查询的目录输出到 stderr，`--json` 的结果写入 stdout。
 
 ### `components list`
 
-清单先列出框架题型、主干及其支持的 attention，再列出可选组件。用 `--kind types` 或 `--kind backbones` 单独查看框架支持项；这些记录的 JSON 字段为 `source: "core"`。
+`components list --json` 列出来源、参数、能力和可用状态。可用 `--kind backbones`、`--kind tasks`、`--kind losses` 等筛选。
 
 ```bash
 puzuo components list --kind backbones
@@ -107,10 +155,37 @@ puzuo components list --kind heads --json
 
 | 参数 | 说明 |
 | --- | --- |
-| `--kind` | `heads`/`labels`/`readouts`/`templates`/`types`/`backbones` |
+| `--kind` | 组件分组名，如 `heads`、`losses`、`backbones`。详见 `puzuo components list --help` |
 | `--json` | 输出 JSON 数组 |
 
-组件表格显示分组、注册名、接口版本和文件路径。解析失败的文件显示为 `[invalid]` 并附错误原因。
+清单按分组展示注册名、用途和可用的接口版本与文件路径。解析失败的文件显示为 `[invalid]` 并附错误原因。
+
+### `components show` · `components compatible`
+
+```bash
+puzuo components show candidate-last
+puzuo components show heads/ordinal --json
+puzuo components compatible --readout candidate-last --backbone qwen3
+puzuo components compatible --layout joint --type choice --type score
+puzuo components compatible --shared-prefix --attention prefix --json
+```
+
+用 `show NAME` 查看组件用途、限制、可选搭配和一份 YAML 片段。多个分组有同名组件时，使用 `show heads/linear` 或 `show linear --kind heads`。
+
+用 `compatible` 固定一个或多个条件。`--json` 输出中，`compatible` 列出可选项，`unavailable` 按类别和名称列出未选层的限制原因。每个候选项都能与当前条件组成至少一套完整搭配。继续添加条件可缩小选择范围。例如，`candidate-last` 支持 `linear` 和 `candidate-linear`。前者为不同候选位置分别学习权重，后者让所有候选共享权重。
+
+| 参数 | 含义 |
+| --- | --- |
+| `--readout`、`--head`、`--template`、`--labels` | 对应分组的注册名 |
+| `--type` | 重复指定时要求同时支持这些题型 |
+| `--backbone` | 主干的 `model_type`。实际配方通过 `backbone.path` 选择权重 |
+| `--layout`、`--attention` | 固定 `question_layout` 和 `backbone.attention` |
+| `--shared-prefix` | 只保留支持共享前缀训练的搭配 |
+| `--json` | 输出机器可读报告 |
+
+没有可用组合时退出码为 `2`。`conflicts` 列出冲突原因，`diagnostics` 给出冲突码、相关字段和缺失能力。有匹配时，`example` 展示一组满足约束的搭配。
+
+这两个命令只做静态筛选。它们不加载模型、不执行项目 Python 代码。无法静态确认的实现会列在 `issues` 中。合并示例时保留原配方的权重、数据路径和其他设置，再用 `puzuo check MODEL.yaml` 验证实际权重、分词器、选项和数据。
 
 ### `components check`
 
@@ -142,8 +217,8 @@ puzuo components status --json
 
 ```
 Component directory: /path/to/components
-Recorded release: 0.1.0
-Bundled release: 0.1.0
+Recorded release: 1.0.0
+Bundled release: 1.0.0
 renamed-local        heads/old.py -> heads/new.py (my-head)
 modified-locally     heads/mlp.py
 removed-in-bundle    heads/legacy.py
@@ -204,7 +279,7 @@ puzuo components new head my-tanh
 
 命令会显示创建的文件路径和对应的 `model.yaml` 写法。
 
-在项目根目录运行 `puzuo components new template my-prompt`，再在 `recipes/order-review/model.yaml` 中填写 `template: my-prompt`。只添加一个模板可以直接运行这个命令。
+在项目根目录运行 `puzuo components new template my-prompt`，再在 `recipes/review/model.yaml` 中填写 `template: my-prompt`。只添加一个模板可以直接运行这个命令。
 
 创建联合模板用 `puzuo components new template my-joint --layout joint`，文件位于 `components/templates/joint/my-joint.jinja`。在模型配方中设置 `question_layout: joint` 和 `template: my-joint` 即可选用。
 
@@ -213,7 +288,7 @@ puzuo components new head my-tanh
 ## `inspect` · 体检原始数据
 
 ```bash
-puzuo inspect ./recipes/order-review --output reports/data.json
+puzuo inspect ./recipes/review --output reports/data.json
 puzuo inspect --train data/order/train.jsonl --validation data/order/validation.jsonl
 ```
 
@@ -276,12 +351,25 @@ puzuo inspect --train data/order/train.jsonl --validation data/order/validation.
 
 ---
 
+## `plan` · 查看执行计划
+
+```bash
+puzuo plan recipes/example/model.yaml
+puzuo plan recipes/example/model.yaml --set tuner=norm --set backend=sdpa --json
+```
+
+先用 `plan` 查看参数来自哪个实现、哪些参数参与训练，以及哪些选项会在运行时自动决定。命令会执行所选项目代码并读取本地模型配置和分词器，请仅用于可信项目。它不加载权重张量，也不扫描训练集。装配冲突会返回退出码 2。
+
+`--json` 输出的 `execution.parts` 包含来源、选项、依赖版本和代码指纹。`execution.fingerprint` 标识这次解析得到的配置和实现。用 `check` 验证数据，用 `analyze` 估算资源。参考[执行计划与零件生命周期](platform.md#执行计划与零件生命周期)。
+
+---
+
 ## `check` · 校验配方并预览提示词
 
 ```bash
-puzuo check ./recipes/order-review/model.yaml
-puzuo check ./recipes/order-review/model.yaml --sample ./request.json --json
-puzuo check ./recipes/order-review/model.yaml --split validation --line 37
+puzuo check ./recipes/review/model.yaml
+puzuo check ./recipes/review/model.yaml --sample ./request.json --json
+puzuo check ./recipes/review/model.yaml --split validation --line 37
 ```
 
 | 参数 | 说明 |
@@ -316,9 +404,9 @@ puzuo check ./recipes/order-review/model.yaml --split validation --line 37
 {"state": "...", "questions": {...}, "targets": {"needs_review": true}}
 ```
 
-默认的 `--scope train` 扫描所有已配置分片，检查训练数据约束、选用 LoRA 时的注入和评分头形状。报告仅展示训练集前三条提示词。`--scope recipe` 检查配方、主干配置与分词器。`--scope data` 渲染所有已配置分片。`--sample request.json` 单独验证一份部署请求，可在填写训练集前使用。`coverage` 给出范围、已检查记录数、视图数和形状检查结果。
+默认的 `--scope train` 扫描所有已配置分片，检查训练数据约束、选用 LoRA 时的注入和评分头形状。终端展示训练集前三条记录的 token 数和取分位置。用 `--split train --line N` 查看单条完整提示词。`--scope recipe` 检查配方、主干配置与分词器。`--scope data` 渲染所有已配置分片。`--sample request.json` 单独验证一份部署请求，可在填写训练集前使用。`coverage` 给出范围、已检查记录数、视图数和形状检查结果。
 
-联合预览按实际输入块展示，每块打印一次完整提示词和 token 数，下方按题目 ID 列出取分位置，以及答案代号、选项键和文案的对应关系。
+在 `--scope data`、`--sample` 或 `--split` 的详细预览中，联合布局按实际输入块展示，每块打印一次完整提示词和 token 数，下方按题目 ID 列出取分位置，以及答案代号、选项键和文案的对应关系。
 
 ### 输出
 
@@ -327,20 +415,24 @@ puzuo check ./recipes/order-review/model.yaml --split validation --line 37
 默认输出示例：
 
 ```
-order-review  /path/to/recipes/order-review
-output             /path/to/outputs/order-review
-components  /path/to/project/components
-backbone  /path/to/weights/Qwen3-0.6B  (qwen3)
-attention causal
-tasks     noul, choice, score
-...
-readouts/question-mean        core (default)
-heads/linear                   component (default)
-...
-Sample 1, question needs_review (287 tokens)
-<完整渲染后的提示词>
-mean_range           [0, 287]
-options              {"1": "否", "2": "是"}
+Puzuo  /  Check  /  review
+  Result        Passed  |  scope train  |  model shapes verified
+  Recipe        recipes/review/model.yaml
+  Output        outputs/review
+  Backbone      weights/Qwen3-0.6B  |  qwen3
+  Layout        independent  |  causal
+  Tasks         noul, choice, score
+
+Components
+  Component               Origin     Selection
+  heads/linear            component  default
+  readouts/question-mean  core       default
+  ...
+
+Training preview
+  Sample  Question      Tokens  Readout
+       1  needs_review      60  mean [0, 60)
+  ...
 ```
 
 JSON 报告的关键字段：
@@ -348,9 +440,7 @@ JSON 报告的关键字段：
 | 字段 | 内容 |
 | --- | --- |
 | `ok` | 是否全部通过 |
-| `conflicts` | 冲突数组，每项含 `code`、`component`、`message`、`missing` |
-| `alternatives` | 已用同一检查范围和输入验证过的 YAML 修改建议。任选一份合并到原配方的对应字段；已有正确的兄弟字段应保留。没有通过验证的建议时列表为空 |
-| `coverage.alternative_verification` | 建议重放未通过时，记录跳过条数及最终冲突代码的计数。只有重放通过的建议才会进入 `alternatives` |
+| `conflicts` | 每项包含 `code`、`component`、`message`、`missing`。可定位到配方字段时，`fields` 列出相关路径，如 `head` 和 `readout` |
 | `resolved` | 实际解析出的 base、profile、attention、readout、head、tasks |
 | `capabilities` | 五类组件各自的 `provides` / `requires` 能力清单与接口版本 |
 | `component_sources` | 各组件的公开名、来源和选择方式（显式或默认） |
@@ -367,18 +457,40 @@ JSON 报告的关键字段：
 | `candidate_positions` | 逐候选读出 | 每个选项 key → 取分 token 位置 |
 | `material_end` | `prefix`/`blocks` | 材料边界所在的 token 长度 |
 
+### 定位拼装冲突
+
+`check` 和新训练的配方预检将诊断写到 stderr。检查失败时，`check --json` 的 stdout 仍是完整 JSON。可根据方括号内的冲突码查找对应规则。
+
+- `line N` 标注 YAML 键所在的行。`default` 表示默认值，`not set` 表示未设置。命令行覆盖值直接标注参数名，例如 `--eval-steps`。
+- `Needs` 列出缺失的能力。可在 JSON 的 `capabilities` 中对照各组件的 `requires` 和 `provides`。
+- 检查只针对当前配方和显式覆盖项。用 `puzuo components compatible` 查看可选组件和限制，自行调整后重新检查。
+
 ### 退出码
 
 | 码 | 含义 |
 | --- | --- |
 | `0` | 全部通过 |
-| `2` | 存在冲突，stderr 打印冲突与替代方案 |
+| `2` | 存在冲突，stderr 打印冲突原因及相关字段 |
 
 CI 里直接用退出码即可：
 
 ```bash
-puzuo check ./recipes/order-review/model.yaml || exit 1
+puzuo check ./recipes/review/model.yaml || exit 1
 ```
+
+---
+
+## `analyze` · `profile` · `tune`
+
+```bash
+puzuo analyze recipes/assembly/model.yaml --json
+puzuo profile recipes/example/model.yaml --steps 3
+puzuo tune recipes/example/model.yaml --lr-find head_lr --trials 5
+```
+
+`analyze` 估算模型结构和显存，`quality` 列出重复、跨集重叠和标签冲突。`profile` 实际执行短训练。`tune` 比较候选设置，`--lr-find` 可以指定 `head_lr`、`lora_lr` 或 `backbone_lr`。三者都支持 `--device`、`--set` 和 `--json`。
+
+调优默认按速度选择，`--objective` 也支持 `balanced`、`memory`、`stable` 和 `quality`。短跑训练损失只适合初筛，最终用独立验证集选模型。[自动规划与恢复](training-export.md#如何选择训练配置)
 
 ---
 
@@ -388,10 +500,10 @@ puzuo check ./recipes/order-review/model.yaml || exit 1
 
 首次训练会逐个读取主干权重分片和索引文件，计算 SHA-256。以后用同一主干目录新建训练版本时，只对新增或变动的文件重新计算。清理 `verified-weights` 缓存后，下次新建版本会重新校验全部权重。每个训练版本都保存自己的权重指纹。
 
-交互终端显示进度条，重定向时按 `training.logging_steps` 输出文本。每个版本保留 `logs/train.log` 和逐步指标 `logs/metrics.jsonl`。
+交互终端自动刷新两行训练进度。重定向 stderr 时保留训练计划、验证、保存和结束摘要。`training.logging_steps` 控制[训练日志、指标与事件](artifacts.md)的记录间隔。
 
 ```bash
-puzuo train ./recipes/order-review/model.yaml
+puzuo train ./recipes/review/model.yaml
 ```
 
 | 参数 | 默认 | 说明 |
@@ -407,16 +519,16 @@ puzuo train ./recipes/order-review/model.yaml
 
 ### 版本化产物
 
-每次训练在 `<output>/vN/` 下新建一个版本目录，`N` 自动递增，**不覆盖旧版本**。创建版本时终端会打印这个目录的绝对路径——后续 `evaluate`、`export` 都用它：
+每次训练在 `<output>/vN/` 下新建一个版本目录，`N` 自动递增，**不覆盖旧版本**。训练成功后，stdout 只输出版本目录的绝对路径，供后续 `evaluate` 和 `export` 使用。
 
 ```
-Run directory: /path/to/outputs/order-review/v3
+/path/to/outputs/review/v3
 ```
 
 ### 断点续训
 
 ```bash
-puzuo train --resume outputs/order-review/v3 --max-steps 400
+puzuo train --resume outputs/review/v3 --max-steps 400
 ```
 
 分片直接从 run 读取。主干权重搬迁时，用 `--base DIR` 指向新位置。同时传入模型 YAML 时会另外核对该配方与原运行是否一致。两种形式都生成新版本。
@@ -425,10 +537,11 @@ puzuo train --resume outputs/order-review/v3 --max-steps 400
 
 ### 分布式
 
-通过 `torchrun` 启动多卡训练。全参训练默认使用 FSDP2，LoRA 和只训评分头使用 DDP。续训时保持相同的启动方式和 GPU 数，将配方路径替换为 `--resume 版本目录`。
+用 `--gpus 0,1` 选择可见设备，`--gpus auto` 使用全部可见卡。也可以直接使用 `torchrun`。全参默认优先使用 FSDP2，LoRA 和只训评分头默认用 DDP。续训保持卡数和策略一致。多机、CPU 卸载和 ZeRO 示例见[分布式训练](assembly.md)。
 
 ```bash
-torchrun --nproc_per_node=2 -m puzuo train ./recipes/order-review/model.yaml
+puzuo train recipes/assembly/model.yaml --gpus 0,1 --save-steps 1 --max-restarts 1
+torchrun --nproc_per_node=2 -m puzuo train ./recipes/review/model.yaml
 ```
 
 ### 常见报错
@@ -437,7 +550,7 @@ torchrun --nproc_per_node=2 -m puzuo train ./recipes/order-review/model.yaml
 | --- | --- |
 | `backbone.path is required` | yaml 里权重路径还是 `null` |
 | `training.eval_steps requires data.validation` | 开了验证间隔但没配验证集 |
-| `... readout does not support shared-prefix training` | `question-anchor`/`candidate-last` 不支持 packed |
+| `... readout does not support shared-prefix training` | 独立布局使用支持共享前缀的 `question-mean` 或 `question-last` |
 | `resume definition differs in: component_code` | 组件源码变了 |
 | CUDA out of memory | 降 `batch_size`、开 `gradient_checkpointing`、降 `max_prompt_tokens`、开 `bf16_autocast` |
 
@@ -445,15 +558,19 @@ torchrun --nproc_per_node=2 -m puzuo train ./recipes/order-review/model.yaml
 
 ## `runs`
 
+`train --resume RUN --best`、`evaluate RUN --best` 和 `export RUN --best` 使用验证选出的检查点。标签、筛选、对比、报告和 `sweep`、`dashboard` 的完整示例见[实验与工作台](workbench.md)。
+
 ```bash
 puzuo runs list
 puzuo runs list ./outputs --json
-puzuo runs show outputs/order-review/v3
+puzuo runs show outputs/review/v3
 ```
 
 默认从工作目录向下查找，也可指定项目或输出目录。结果包含每个有 `run.yaml` 快照的版本、最新检查点已保存的优化器步数、该检查点是否具备续训文件、默认导出目录 `export/` 及评测报告。实际续训时还会核对输入和环境。命令从版本根目录和 `reports/` 识别本次运行的 JSON 评测报告。用 `evaluate --output` 保存到其他位置时，框架会在可写的版本目录中记录报告位置。仅输出到终端的评测没有报告文件。
 
-`runs show` 读取 `logs/metrics.jsonl` 中最近记录的更新步数、loss 和吞吐，同时显示各个 prepared 视图的逻辑大小，并按报告中记录的 UTC 保存时间 `saved_at` 选择最近一次已保存评测。摘要单独列出评测的 checkpoint 步数，按分片和题型显示题数、准确率和实际使用的温度。`score` 还显示等级期望值的平均绝对误差。运行 `puzuo evaluate outputs/order-review/v3 --output outputs/order-review/v3/reports/validation.json` 即可保存一份供此处查看的报告。
+`runs show` 读取 `logs/metrics.jsonl` 中最近记录的更新步数、loss 和吞吐，同时显示各个 prepared 视图的逻辑大小，并按报告中记录的 UTC 保存时间 `saved_at` 选择最近一次已保存评测。摘要单独列出评测的 checkpoint 步数，按分片和题型显示题数、准确率和实际使用的温度。`score` 还显示等级期望值的平均绝对误差。运行 `puzuo evaluate outputs/review/v3 --output outputs/review/v3/reports/validation.json` 即可保存一份供此处查看的报告。
+
+`Running` 表示本机仍有对应的训练进程。正常结束、暂停、失败和中断分别显示 `Completed`、`Paused`、`Failed` 和 `Interrupted`。缺少结束事件且无法确认进程仍在运行时显示 `Unfinished`。
 
 ## `cache`
 
@@ -470,12 +587,12 @@ puzuo cache prune --older-than 30
 ## `evaluate` · 评测与温度校准
 
 ```bash
-puzuo evaluate ./outputs/order-review/v3 --split test --device cuda:0 \
+puzuo evaluate ./outputs/review/v3 --split test --device cuda:0 \
   --predictions ./reports/test-predictions.jsonl
-puzuo evaluate outputs/order-review/v3 --data new.jsonl
-puzuo evaluate outputs/order-review/v3 --split validation,test --predictions "reports/{split}.jsonl"
-puzuo evaluate outputs/order-review/v3/export --data data/example/validation.jsonl \
-  --compare outputs/order-review/v3/export-int8
+puzuo evaluate outputs/review/v3 --data new.jsonl
+puzuo evaluate outputs/review/v3 --split validation,test --predictions "reports/{split}.jsonl"
+puzuo evaluate outputs/review/v3/export --data data/example/validation.jsonl \
+  --compare outputs/review/v3/export-int8
 ```
 
 | 参数 | 默认 | 说明 |
@@ -486,7 +603,8 @@ puzuo evaluate outputs/order-review/v3/export --data data/example/validation.jso
 | `--compare EXPORT` | 无 | 用同一份 `--data` 对照第二个导出目录 |
 | `--base` | 取自产物记录 | 本机权重位置（换机器时用） |
 | `--verify-weights` | 关 | 逐个重算权重文件 SHA-256 |
-| `--output` | 无 | 将汇总 JSON 保存到这个路径 |
+| `--json` | 重定向时自动开启 | 在终端输出完整 JSON 报告 |
+| `--output` | 无 | 将完整 JSON 报告保存到这个路径 |
 | `--predictions` | 无 | **新**文件路径，写逐题预测 JSONL |
 | `--batch-size` | `1` | 必须为正整数 |
 | `--device` | 自动（CUDA 或 CPU） | torch 设备 |
@@ -524,25 +642,41 @@ puzuo evaluate outputs/order-review/v3/export --data data/example/validation.jso
 
 ---
 
-## `export` · 合并导出
+## `export` · 导出与验收
 
 ```bash
-puzuo export ./outputs/order-review/v3 --device cpu --output ./deploy/order-review
+puzuo export ./outputs/review/v3 --device cpu --output ./deploy/review
 ```
+
+终端显示来源检查点、设备、量化方式、校准方式和温度。导出成功后显示模型目录。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `directory` | 必填 | 版本目录（默认选最新 checkpoint）或具体 checkpoint 目录 |
 | `--base` | 取自产物记录 | 本机权重位置 |
 | `--verify-weights` | 关 | 重算权重 SHA-256 |
-| `--output` | `<run>/export` | 合并模型目录，必须不存在 |
-| `--quantization int8` | 合并检查点的原精度 | 以 INT8 保存主干线性层权重，评分头保留原精度，默认写入 `export-int8/` |
+| `--output` | `<run>/export` | 目标目录必须不存在。显式指定 `--format onnx` 时默认写入 `export-onnx/` |
+| `--format` | 配方或 `merged` | 导出器注册名。运行 `puzuo components list --kind exporters` 查看内置和本地格式 |
+| `--format-options` | 配方或插件默认值 | JSON 对象，按插件声明校验。例 `--format sharded --format-options '{"max_shard_bytes":536870912}'` |
+| `--quantization` | 沿用配方 | 原生合并模型可选 `bf16`、`fp16`、`int8` |
+| `--precision` | 沿用配方 | ONNX 可用 `fp32`、`fp16`、`int8`、`int4`、`awq`、`gptq` |
+| `--best` | 关 | 选择版本中按验证集指标保存的最佳检查点 |
+| `--average` | 沿用配方 | `ema`、`swa` 或 `last:N`，需要对应状态或足够的检查点 |
+| `--verify` | 沿用配方 | 按 `export.verify` 比较检查点与回读模型。任一任务超限则取消发布 |
+| `--bundle` | 沿用配方 | 附带模型卡、依赖和说明。指定 `--sample` 时保存样例请求和回答 |
+| `--no-verify`、`--no-bundle` | 关 | 本次分别跳过验收或省略额外交付文件，原配方不变 |
+| `--sample` | 无 | 发布前试跑一条 JSON 请求 |
+| `--include-component-code` | 关 | 随导出目录复制选中的评分头实现 |
 | `--evaluation` | 无 | 温度报告路径 |
 | `--device` | 自动（CUDA 或 CPU） | 合并、温度拟合和样本推理使用的设备 |
 
 有校准分片时，手动导出和训练后的自动合并都会为所选检查点拟合温度。`--evaluation` 可复用同一检查点、部署策略和校准集的评估报告。`--uncalibrated` 显式使用单位温度。`--sample request.json` 在发布前对即将导出的模型执行一次推理。
 
-### 它做什么
+`adapter` 需要原始基座，不支持 `--verify`、`--sample`、平均或量化。复杂投影链和多头模型优先选 `merged`。详见[格式限制和验收阈值](training-export.md#导出范围与验收)。
+
+命令行未指定时沿用配方。工作台的「导出验收」和「交付内容」可分别选择沿用、开启或关闭。Python 中先执行 `from puzuo import api`。`api.export(run, verify=None, bundle=None)` 沿用配方，传 `True` 开启，传 `False` 关闭。关闭验收时不会生成一致性报告。
+
+### 原生合并流程
 
 1. 加载训练记录指定的主干和评分头（强制用 `sdpa`，不需要训练期的 attention kernel）
 2. LoRA 训练合并适配器，全参训练使用保存的主干，只训 Head 使用固定主干
@@ -563,7 +697,7 @@ puzuo export ./outputs/order-review/v3 --device cpu --output ./deploy/order-revi
 ## `infer` · 本地推理
 
 ```bash
-puzuo infer --model ./deploy/order-review --request ./request.json --device cpu
+puzuo infer --model ./deploy/review --request ./request.json --device cpu
 ```
 
 | 参数 | 默认 | 说明 |
@@ -608,7 +742,7 @@ puzuo infer --model ./deploy/order-review --request ./request.json --device cpu
 
 ```json
 {
-  "model": "order-review",
+  "model": "review",
   "answers": {
     "needs_review": {"type": "noul", "noul": 0.93},
     "next_action": {"type": "choice", "choice": "review",
@@ -647,7 +781,7 @@ puzuo infer --model ./deploy/order-review --request ./request.json --device cpu
 ```python
 from puzuo.inference import DecisionModel
 
-model = DecisionModel("./deploy/order-review", device="cpu")
+model = DecisionModel("./deploy/review", device="cpu")
 result = model.predict(request)
 ```
 
@@ -664,29 +798,17 @@ result = model.predict(request)
 | 码 | 含义 | 哪些命令 |
 | --- | --- | --- |
 | `0` | 成功 | 全部 |
+| `1` | 取消或输入结束，未生成配方 | `init` |
 | `2` | 参数错误、配置冲突、数据非法 | 全部（argparse 的 `parser.error` / `parser.exit(2)`） |
+| `130` | 按 Ctrl+C 中断 | `init` |
 
-所有可预期失败都走 argparse 的错误通道，格式统一：
+命令参数错误会在 stderr 中显示为以下格式。
 
 ```
 puzuo <命令>: error: <具体原因>
 ```
 
-如果建议的改法能通过同一项检查，`puzuo check` 会在错误说明中列出对应的 YAML 字段。
-
-```
-puzuo check: error: [readout.candidate_task] candidate scoring requires the choice task alone
-  Keeps only single-choice questions in the recipe.
-    types:
-    - choice
-    data:
-      choice_strategy: listwise
-  Pools the full prompt and uses a linear head.
-    readout: question-mean
-    head: linear
-```
-
-选择一个建议，把给出的字段合并到 `model.yaml` 已有的对应配置段中。
+配方冲突会返回退出码 `2`。`puzuo check` 不会生成替换配置、改写文件或启动训练。
 
 未预期的异常（`ImportError`、CUDA 错误等）会抛出完整 traceback，通常意味着依赖或运行环境有问题。
 

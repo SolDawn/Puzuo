@@ -1,0 +1,23 @@
+name: Documentation · 文档反馈
+description: Report a confusing step, incorrect example or broken link in the guides or website. 反馈文档、示例和官网问题。
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page or file · 页面链接或文件
+      description: Include the language and section, if possible. 请注明语言和章节。
+      placeholder: docs/zh/guide.md
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened? · 遇到了什么问题？
+      description: Quote the step and explain what you expected. Remove private paths, data and credentials. 请附上相关步骤与预期结果，并删去私人路径、数据和密钥。
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested correction · 修改建议
+      description: A corrected command, recipe fragment or screenshot is welcome. 可附上修改后的命令、配方片段或截图。

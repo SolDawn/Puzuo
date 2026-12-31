@@ -1,0 +1,87 @@
+{
+  "hardware": "1 x NVIDIA H100 80GB HBM3",
+  "versions": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0",
+    "Pillow": "12.3.0"
+  },
+  "seed": 17,
+  "epochs": 3,
+  "max_steps": 3,
+  "image_size": 128,
+  "training": [
+    {
+      "recipe": "vision-language",
+      "backbone": "Qwen3.5-2B",
+      "vision": "Qwen3.5-2B",
+      "batch_size": 2,
+      "loss": [
+        1.3077685832977295,
+        2.617431163787842,
+        1.9851820468902588
+      ],
+      "export_verified": true,
+      "matching": {
+        "count": 4,
+        "answer_agreement": 1.0,
+        "mean_absolute_top_probability_change": 0.024908021092414856,
+        "max_probability_drift": 0.03452962636947632,
+        "accuracy_drop": 0.0,
+        "macro_f1_drop": 0.0,
+        "f1_drop": 0.0
+      },
+      "max_feature_change_on_image_swap": 3.390625
+    },
+    {
+      "recipe": "image-retrieval",
+      "backbone": "bge-small-zh-v1.5",
+      "vision": "Qwen3.5-2B",
+      "batch_size": 8,
+      "loss": [
+        1.1573137044906616,
+        1.0843286514282227,
+        1.0962109565734863
+      ],
+      "export_verified": true,
+      "matching": {
+        "count": 4,
+        "answer_agreement": 1.0,
+        "mean_absolute_top_probability_change": 1.9803643226623535e-05,
+        "max_probability_drift": 6.031990051269531e-05,
+        "accuracy_drop": 0.0,
+        "macro_f1_drop": 0.0,
+        "f1_drop": 0.0
+      },
+      "max_feature_change_on_image_swap": 0.012019515037536621
+    },
+    {
+      "recipe": "vision-fusion",
+      "backbone": "bge-small-zh-v1.5",
+      "vision": "Qwen3.5-2B",
+      "batch_size": 4,
+      "loss": [
+        0.709196925163269,
+        0.7073822021484375,
+        0.6921943426132202
+      ],
+      "export_verified": true,
+      "matching": {
+        "count": 4,
+        "answer_agreement": 1.0,
+        "mean_absolute_top_probability_change": 5.11854887008667e-05,
+        "max_probability_drift": 8.58008861541748e-05,
+        "accuracy_drop": 0.0,
+        "macro_f1_drop": 0.0,
+        "f1_drop": 0.0
+      },
+      "max_feature_change_on_image_swap": 0.15165644884109497
+    }
+  ],
+  "retrieval_cosine_error": 2.1593215160375934e-08,
+  "native_reference": {
+    "input": "Two RGB images, 128x128, single visual prefix per row and padded text, BF16 SDPA, valid positions only",
+    "reference": "Transformers Qwen3_5Model",
+    "max_abs_error": 0.0
+  }
+}

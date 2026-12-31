@@ -1,0 +1,532 @@
+{
+  "baseline": "97f0d9931b46e766810285a85e5f40686077611b",
+  "workload": "benchmarks/execution.py",
+  "model": "Qwen3-0.6B",
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "seed": 17,
+  "steps": 60,
+  "batch_size": 4,
+  "environment": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0",
+    "triton": "3.7.1",
+    "flash-attn": "2.8.3+cu130torch2.11"
+  },
+  "notes": [
+    "Synthetic workloads measure execution only. Timing includes kernel warmup. Wall times include preparation, evaluation and checkpointing.",
+    "Each case ran in alternating order before-after, after-before, before-after. The auto case used a second H100. Other processes on this shared server may affect timings.",
+    "Graph forward_tokens is the input count before encoder deduplication. Graph branches share identical text with a frozen backbone.",
+    "The SDPA cases explicitly opt into shared prefixes. Automatic balanced SDPA does not enable partial splitting."
+  ],
+  "trials": [
+    {
+      "side": "before",
+      "trial": 1,
+      "case": "prefix",
+      "wall": 22.238260770216584,
+      "training_seconds": 9.43956175725907,
+      "questions_per_second": 25.42490914002854,
+      "peak_allocated_bytes_by_rank": [
+        3306575872
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 54808,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 1,
+      "case": "prefix",
+      "wall": 22.36375106498599,
+      "training_seconds": 10.375989477150142,
+      "questions_per_second": 23.130324151592927,
+      "peak_allocated_bytes_by_rank": [
+        2796695040
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 36764,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 1,
+      "case": "graph",
+      "wall": 12.974827080965042,
+      "training_seconds": 2.3799077477306128,
+      "questions_per_second": 100.8442450043934,
+      "peak_allocated_bytes_by_rank": [
+        1350359040
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 189760,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 1,
+      "case": "graph",
+      "wall": 11.861082841642201,
+      "training_seconds": 2.0697042606770992,
+      "questions_per_second": 115.95859590175677,
+      "peak_allocated_bytes_by_rank": [
+        1306436608
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 189760,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 2,
+      "case": "prefix",
+      "wall": 22.950593672692776,
+      "training_seconds": 10.12268583290279,
+      "questions_per_second": 23.709122653980206,
+      "peak_allocated_bytes_by_rank": [
+        2796695040
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 36764,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 2,
+      "case": "prefix",
+      "wall": 23.032513319514692,
+      "training_seconds": 10.634570931084454,
+      "questions_per_second": 22.56790627052841,
+      "peak_allocated_bytes_by_rank": [
+        3306575872
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 54808,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 2,
+      "case": "graph",
+      "wall": 11.909118290990591,
+      "training_seconds": 1.9349383926019073,
+      "questions_per_second": 124.03495683253902,
+      "peak_allocated_bytes_by_rank": [
+        1306436608
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 189760,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 2,
+      "case": "graph",
+      "wall": 12.605172537267208,
+      "training_seconds": 2.3782098116353154,
+      "questions_per_second": 100.9162433128514,
+      "peak_allocated_bytes_by_rank": [
+        1350359040
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 189760,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 3,
+      "case": "prefix",
+      "wall": 20.702338040806353,
+      "training_seconds": 9.50678512826562,
+      "questions_per_second": 25.245127218288637,
+      "peak_allocated_bytes_by_rank": [
+        3306575872
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 54808,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 3,
+      "case": "prefix",
+      "wall": 21.77682421170175,
+      "training_seconds": 9.97338114399463,
+      "questions_per_second": 24.064055763527456,
+      "peak_allocated_bytes_by_rank": [
+        2796695040
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 36764,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 3,
+      "case": "graph",
+      "wall": 12.08150293584913,
+      "training_seconds": 2.2457913868129253,
+      "questions_per_second": 106.8665600060884,
+      "peak_allocated_bytes_by_rank": [
+        1350359040
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 189760,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 3,
+      "case": "graph",
+      "wall": 12.359162676148117,
+      "training_seconds": 1.9631133424118161,
+      "questions_per_second": 122.25478520009646,
+      "peak_allocated_bytes_by_rank": [
+        1306436608
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 189760,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 1,
+      "case": "long",
+      "wall": 27.786413464695215,
+      "training_seconds": 13.074740003794432,
+      "questions_per_second": 18.356005544305233,
+      "peak_allocated_bytes_by_rank": [
+        14574047744
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 383608,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 1,
+      "case": "long",
+      "wall": 28.877132009714842,
+      "training_seconds": 14.261915045790374,
+      "questions_per_second": 16.828034610319722,
+      "peak_allocated_bytes_by_rank": [
+        11389745664
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 259964,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 2,
+      "case": "long",
+      "wall": 29.529804151505232,
+      "training_seconds": 14.623684238642454,
+      "questions_per_second": 16.411732917879228,
+      "peak_allocated_bytes_by_rank": [
+        11389745664
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 259964,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 2,
+      "case": "long",
+      "wall": 28.048421386629343,
+      "training_seconds": 12.564001678489149,
+      "questions_per_second": 19.10219420066653,
+      "peak_allocated_bytes_by_rank": [
+        14574047744
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 383608,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 3,
+      "case": "long",
+      "wall": 27.65538208000362,
+      "training_seconds": 12.7167400829494,
+      "questions_per_second": 18.87276129216417,
+      "peak_allocated_bytes_by_rank": [
+        14574047744
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 383608,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "after",
+      "trial": 3,
+      "case": "long",
+      "wall": 28.97762104868889,
+      "training_seconds": 14.693878816440701,
+      "questions_per_second": 16.333331926725062,
+      "peak_allocated_bytes_by_rank": [
+        11389745664
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 259964,
+      "step": 60,
+      "status": "completed",
+      "backend": "sdpa"
+    },
+    {
+      "side": "before",
+      "trial": 1,
+      "case": "auto",
+      "wall": 28.86307019367814,
+      "training_seconds": 13.208834665827453,
+      "questions_per_second": 18.169657359774778,
+      "peak_allocated_bytes_by_rank": [
+        14576540160
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 383608,
+      "step": 60,
+      "status": "completed",
+      "backend": "puzuo_causal_varlen"
+    },
+    {
+      "side": "after",
+      "trial": 1,
+      "case": "auto",
+      "wall": 26.840484516695142,
+      "training_seconds": 12.085091934539378,
+      "questions_per_second": 19.859178672367094,
+      "peak_allocated_bytes_by_rank": [
+        8740131840
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 198142,
+      "step": 60,
+      "status": "completed",
+      "backend": "puzuo_causal_varlen"
+    },
+    {
+      "side": "after",
+      "trial": 2,
+      "case": "auto",
+      "wall": 27.042800228111446,
+      "training_seconds": 12.296002101153135,
+      "questions_per_second": 19.51853928013663,
+      "peak_allocated_bytes_by_rank": [
+        8740131840
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 198142,
+      "step": 60,
+      "status": "completed",
+      "backend": "puzuo_causal_varlen"
+    },
+    {
+      "side": "before",
+      "trial": 2,
+      "case": "auto",
+      "wall": 28.344570144079626,
+      "training_seconds": 13.236864567734301,
+      "questions_per_second": 18.131181955658537,
+      "peak_allocated_bytes_by_rank": [
+        14576540160
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 383608,
+      "step": 60,
+      "status": "completed",
+      "backend": "puzuo_causal_varlen"
+    },
+    {
+      "side": "before",
+      "trial": 3,
+      "case": "auto",
+      "wall": 28.26374156307429,
+      "training_seconds": 13.176470937207341,
+      "questions_per_second": 18.214285231889736,
+      "peak_allocated_bytes_by_rank": [
+        14576540160
+      ],
+      "shared_prefix_batches": 0,
+      "forward_tokens": 383608,
+      "step": 60,
+      "status": "completed",
+      "backend": "puzuo_causal_varlen"
+    },
+    {
+      "side": "after",
+      "trial": 3,
+      "case": "auto",
+      "wall": 28.85945104341954,
+      "training_seconds": 13.166015398688614,
+      "questions_per_second": 18.228749757037722,
+      "peak_allocated_bytes_by_rank": [
+        8740131840
+      ],
+      "shared_prefix_batches": 60,
+      "forward_tokens": 198142,
+      "step": 60,
+      "status": "completed",
+      "backend": "puzuo_causal_varlen"
+    }
+  ],
+  "mask_cuda_events": {
+    "batch": 2,
+    "warmup": 10,
+    "iterations_per_measurement": 100,
+    "repeats": 7,
+    "columns": [
+      "length",
+      "mode",
+      "old_us_and_peak_bytes",
+      "new_us_and_peak_bytes"
+    ],
+    "medians": [
+      [
+        1031,
+        "causal",
+        [
+          91.58623695373535,
+          8513024
+        ],
+        [
+          23.78880023956299,
+          2126336
+        ]
+      ],
+      [
+        1031,
+        "prefix",
+        [
+          91.12768173217773,
+          8513024
+        ],
+        [
+          23.5263991355896,
+          2126336
+        ]
+      ],
+      [
+        1031,
+        "blocks",
+        [
+          85.62527656555176,
+          8513024
+        ],
+        [
+          23.580479621887207,
+          2126336
+        ]
+      ],
+      [
+        4096,
+        "causal",
+        [
+          512.8761672973633,
+          134242304
+        ],
+        [
+          81.86400413513184,
+          33554432
+        ]
+      ],
+      [
+        4096,
+        "prefix",
+        [
+          513.3353424072266,
+          134242304
+        ],
+        [
+          83.21023941040039,
+          33554432
+        ]
+      ],
+      [
+        4096,
+        "blocks",
+        [
+          478.63521575927734,
+          134242304
+        ],
+        [
+          82.0576000213623,
+          33554432
+        ]
+      ]
+    ]
+  },
+  "bge_cache_read": {
+    "model": "bge-small-zh-v1.5",
+    "batch_reads_per_repeat": 300,
+    "units": "microseconds per batch",
+    "order": [
+      "baseline",
+      "optimized"
+    ],
+    "size": 9,
+    "medians": [
+      194.08034160733223,
+      90.0550497074922
+    ],
+    "times": [
+      [
+        176.32178341348967,
+        178.60016785562038,
+        178.38364156583944,
+        178.28143512209257,
+        194.08034160733223,
+        224.61110725998878,
+        223.35681753853956,
+        222.40796436866125,
+        220.06355536480746
+      ],
+      [
+        74.59631189703941,
+        74.76336633165677,
+        75.10674186050892,
+        75.0381841013829,
+        98.34352880716324,
+        90.5420941611131,
+        91.51227151354153,
+        91.42139305671056,
+        90.0550497074922
+      ]
+    ]
+  }
+}

@@ -135,10 +135,14 @@ def resolve_head(config: dict[str, Any]) -> tuple[HeadFactory, dict[str, Any]]:
         {
             key: value
             for key, value in config.items()
-            if key not in {"type", "initialization", "interface_version"}
+            if key not in {"type", "initialization", "interface_version", "graph"}
         }
     )
     factory.validate(options)
+    if hasattr(factory, "parameters"):
+        from .registry import parameters
+
+        options = parameters(getattr(factory, "parameters"), options, "head")
     return factory, options
 
 
@@ -160,6 +164,10 @@ def build_head(
 ) -> DecisionHead:
     import torch
 
+    if "graph" in config:
+        from .structure import graph_head
+
+        return graph_head(config, input_size, output_size, device)
     factory, options = resolve_head(config)
     head = factory.build(input_size, output_size, options).to(
         device=device, dtype=torch.float32

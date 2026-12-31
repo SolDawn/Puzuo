@@ -5,6 +5,7 @@ import hashlib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from ..core.kinds import stage_groups
 from ..core.catalog import component_manifest
 from .assembly import encode_spec
 from .configuration import file_sha256
@@ -15,17 +16,29 @@ TRAINING_MODULES = (
     "artifacts/adapter.py",
     "artifacts/head.py",
     "core/attention.py",
+    "core/adaptation.py",
+    "core/structure.py",
+    "core/network.py",
+    "core/media.py",
+    "media.py",
+    "core/scan.py",
+    "recipe/network.py",
+    "core/ensemble.py",
+    "core/registry.py",
+    "core/kinds.py",
+    "core/tuning.py",
+    "reports.py",
     "core/backbones.py",
     "core/extensions.py",
     "core/catalog.py",
     "core/flash_blocks.py",
     "core/heads.py",
-    "core/qwen35.py",
     "core/readouts.py",
     "core/scoring.py",
     "core/tasks.py",
     "data/prepared.py",
     "evaluate.py",
+    "runs/selection.py",
 )
 
 
@@ -77,6 +90,16 @@ def training_runtime():
             ("accelerate", "peft", "safetensors", "torch", "transformers", "flash-attn")
         ),
         "source_sha256": source_digest(modules, semantic=True),
+    }
+
+
+def stage_components(spec, stage):
+    """Include code, options, ordering and resolved dependencies for this stage only."""
+    groups = stage_groups(stage)
+    return {
+        key: value
+        for key, value in spec.get("component_code", {}).items()
+        if key.partition("/")[0] in groups
     }
 
 

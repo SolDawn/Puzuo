@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: cross-model
+features:
+  backbones: [../../weights/Qwen3-1.7B]
+network:
+  inputs:
+    - {id: query, source: question, encoder: main}
+    - {id: evidence, source: state, encoder: aux.0}
+  nodes:
+    - {id: q, from: query, block: {name: project, width: 128}}
+    - {id: memory, from: evidence, block: {name: project, width: 192}}
+    - {id: fused, from: [q, memory], block: {name: cross-attention, heads: 4}}
+  output: fused
+readout: question-mean
+heads:
+  noul: linear
+  choice: mlp
+  score: ordinal
+training:
+  batch_size: 2
+  gradient_accumulation: 1

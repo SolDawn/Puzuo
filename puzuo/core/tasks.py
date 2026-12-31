@@ -16,11 +16,14 @@ def normalized_probabilities(scores):
 class CategoricalTask:
     """One score per option, with one or more acceptable target indices."""
 
+    interface_version = 1
     min_options = 1
     max_options = None
     accepts_multiple_targets = True
     ordered = False
     pointwise = False
+    candidate_scoring = False
+    binary = False
     consistency = False
     report_by_options = False
     calibratable = True
@@ -132,90 +135,46 @@ class CategoricalTask:
         }
 
 
-class NoulTask(CategoricalTask):
-    min_options = max_options = 2
-    accepts_multiple_targets = False
-
-    def options(self, criteria, spec):
-        if (
-            not isinstance(criteria, dict)
-            or criteria.keys() != {"false", "true"}
-            or any(value is None for value in criteria.values())
-        ):
-            raise ValueError(
-                "noul criteria must provide both false and true option descriptions"
-            )
-        keys = ["false", "true"]
-        return keys, [criteria[key] for key in keys]
-
-    def target(self, keys, value):
-        if type(value) is not bool:
-            raise ValueError(f"invalid noul target {value!r}; expected a boolean")
-        return keys.index("true" if value else "false")
-
-    def decode(self, keys, descriptions, scores):
-        return {"noul": normalized_probabilities(scores)[keys.index("true")]}
+DEFAULT_TASKS = {
+    kind: factory()
+    for kind, factory in catalog.bundled_factories("tasks", "categorical.py").items()
+}
 
 
-class ChoiceTask(CategoricalTask):
-    pointwise = True
-    consistency = True
-    report_by_options = True
+CORE_TASKS = {
+    **DEFAULT_TASKS,
+    **{
+        kind: factory()
+        for kind, factory in catalog.bundled_factories("tasks", "decisions.py").items()
+    },
+}
+
+BINARY_VIEW = next(name for name, task in CORE_TASKS.items() if task.binary)
 
 
-class ScoreTask(CategoricalTask):
-    min_options = 2
-    accepts_multiple_targets = False
-    ordered = True
-
-    def options(self, criteria, spec):
-        if not isinstance(criteria, list):
-            raise ValueError("invalid criteria: expected a list of levels")
-        return [str(index) for index in range(len(criteria))], criteria
-
-    def target(self, keys, value):
-        if type(value) is not int or not 0 <= value < len(keys):
-            raise ValueError(f"invalid score target {value!r}; expected a level index")
-        return value
-
-    def metrics(self, logits, counts, targets):
-        import torch
-
-        result = super().metrics(logits, counts, targets)
-        prob = self.probabilities(logits, counts)
-        expected = prob @ torch.arange(
-            prob.shape[-1], dtype=prob.dtype, device=prob.device
-        )
-        result["expected_level_mae"] = (
-            (expected - targets.long().argmax(dim=-1)).abs().mean().item()
-        )
-        return result
-
-    def decode(self, keys, descriptions, scores):
-        scores = normalized_probabilities(scores)
-        center = (len(scores) - 1) / 2
-        uniform_distance = sum(abs(i - center) for i in range(len(scores))) / len(
-            scores
-        )
-        mode = max(range(len(scores)), key=scores.__getitem__)
-        distance = sum(abs(i - mode) * score for i, score in enumerate(scores))
-        return {
-            "score": sum(i * score for i, score in enumerate(scores)),
-            "legend": dict(zip(keys, descriptions)),
-            "probabilities": dict(zip(keys, scores)),
-            "confidence": max(0.0, 1 - distance / uniform_distance),
-        }
+def pointwise_labels(labels, tasks):
+    return next((labels[name] for name, task in tasks.items() if task.pointwise), [])
 
 
-CORE_TASKS = {"noul": NoulTask(), "choice": ChoiceTask(), "score": ScoreTask()}
+def task_names():
+    return tuple(
+        dict.fromkeys([*CORE_TASKS, *(c.name for c in catalog.selected_codes("tasks"))])
+    )
 
 
 def resolve_task(kind):
-    if not isinstance(kind, str) or kind not in CORE_TASKS:
-        raise ValueError(
-            f"unsupported question type {kind!r}; choose from {', '.join(CORE_TASKS)}"
+    if isinstance(kind, str) and kind in task_names():
+        return next(
+            (
+                catalog.instantiate(c)
+                for c in catalog.selected_codes("tasks")
+                if c.name == kind
+            ),
+            CORE_TASKS.get(kind),
         )
-    return CORE_TASKS[kind]
+    raise ValueError(
+        f"unsupported question type {kind!r}; choose from {', '.join(task_names())}"
+    )
 
 
 def resolve_tasks(kinds):
@@ -241,13 +200,13 @@ def active_labels(types, labels):
     if (
         not isinstance(types, list)
         or not types
-        or any(not isinstance(kind, str) or kind not in CORE_TASKS for kind in types)
+        or any(not isinstance(kind, str) or kind not in task_names() for kind in types)
         or len(set(types)) != len(types)
     ):
         raise ValueError(
             f"types must list one or more distinct question types from {', '.join(CORE_TASKS)}"
         )
-    if not isinstance(labels, dict) or labels.keys() - CORE_TASKS.keys():
+    if not isinstance(labels, dict):
         raise ValueError("expected explicit answer label lists")
     active = {}
     for kind in types:
@@ -282,7 +241,7 @@ def read_task_labels(path, *, content=None):
         if not isinstance(labels, dict) or not labels:
             raise ValueError("labels must map task names to answer code lists")
         for kind, codes in labels.items():
-            if kind not in CORE_TASKS or not codes:
+            if not catalog.component_name(kind) or not codes:
                 raise ValueError(
                     f"{kind!r}: expected a supported question type with at least one answer code"
                 )
@@ -314,9 +273,13 @@ def question_options(task, kind, criteria, spec, limit=None):
 
 def encode_target(task, keys, value):
     encoded = task.target(keys, value)
+    if getattr(task, "output_kind", None) == "scalar":
+        if type(encoded) is not float or not math.isfinite(encoded):
+            raise ValueError("task returned an invalid scalar target")
+        return encoded
     indices = encoded if isinstance(encoded, list) else [encoded]
     if (
-        not indices
+        (not indices and not getattr(task, "allow_empty", False))
         or (
             (not task.accepts_multiple_targets or task.ordered)
             and isinstance(encoded, list)
@@ -338,9 +301,9 @@ def validate_questions(questions, *, strict=False, limits=None, spec=None, tasks
             raise ValueError("questions must map string IDs to question objects")
         kind = question.get("type")
         if not isinstance(kind, str) or kind not in (
-            limits if limits is not None else CORE_TASKS
+            limits if limits is not None else task_names()
         ):
-            enabled = limits if limits is not None else CORE_TASKS
+            enabled = limits if limits is not None else task_names()
             raise ValueError(
                 f"question {key!r} has an unsupported type {kind!r}; enabled types: {', '.join(enabled)}"
             )

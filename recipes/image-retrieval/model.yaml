@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../vision-language/model.yaml
+name: image-retrieval
+backbone:
+  path: ../../weights/bge-small-zh-v1.5
+network:
+  inputs:
+    - {id: text, source: state.caption, encoder: main}
+    - id: picture
+      source: state.image
+      transform: {name: rgb, size: 128}
+      encoder: qwen3_5-vision
+      checkpoint: ../../weights/Qwen3.5-2B
+  nodes:
+    - {id: left, from: text, block: {name: project, width: 64}}
+    - {id: right, from: picture, block: {name: project, width: 64}}
+    - {id: q, from: left, block: pool}
+    - {id: d, from: right, block: pool}
+    - {id: similarity, from: [q, d], block: cosine}
+  output: similarity
+loss:
+  - nll
+  - {name: info-nce, symmetric: true, weight: 0.5}
+  - {name: hard-negative, weight: 0.2}
+training:
+  batch_size: 8

@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: ordinal-scoring
+tasks:
+- score
+data:
+  train: train.jsonl
+  validation: validation.jsonl
+head: ordinal
+metrics:
+- expected_level_mae
+- accuracy

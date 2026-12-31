@@ -6,7 +6,6 @@ from inspect import getsource
 import json
 import os
 from pathlib import Path
-from shutil import copytree
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -105,7 +104,9 @@ class LlamaExtensionTests(unittest.TestCase):
         from puzuo.core.catalog import BUNDLED_COMPONENTS
 
         self.component_dir = self.root / "components"
-        copytree(BUNDLED_COMPONENTS, self.component_dir)
+        from puzuo.core.component_manifest import init_components
+
+        init_components(self.component_dir, BUNDLED_COMPONENTS)
         self.write_recipe(
             {
                 "output": "../outputs/llama-test",
@@ -230,7 +231,8 @@ class LlamaExtensionTests(unittest.TestCase):
         self.assertEqual(
             spec["backbone"]["model_type"], report["resolved"]["profile"]["model_type"]
         )
-        self.assertEqual(set(spec["python_components"]), {"heads/fixture_normalized"})
+        self.assertIn("heads/fixture_normalized", spec["python_components"])
+        self.assertIn("backbones/llama", spec["python_components"])
         self.assertFalse((exported / "puzuo_backbone.json").exists())
         self.assertEqual(spec["head"]["type"], "fixture_normalized")
         model = DecisionModel(exported, device="cpu", trust_export_code=True)
@@ -450,7 +452,7 @@ class LlamaExtensionTests(unittest.TestCase):
         self.assertEqual(report["choice_strategy"], "pointwise")
         self.assertEqual(report["metrics"]["choice"]["count"], 1)
         self.assertEqual(report["metrics"]["noul"]["count"], 1)
-        self.assertIn("choice_strategy=pointwise", (run / "logs/train.log").read_text())
+        self.assertIn("  /  pointwise  /  ", (run / "logs/train.log").read_text())
         predictions = {
             row["question_id"]: row
             for row in map(json.loads, destination.read_text().splitlines())
@@ -547,11 +549,21 @@ class LlamaExtensionTests(unittest.TestCase):
             def build(self, input_size, output_size, options):
                 return nn.Linear(input_size, output_size + 1)
 
-        with patch("puzuo.core.catalog.instantiate", return_value=Head()):
+        from puzuo.core.catalog import instantiate
+
+        with patch(
+            "puzuo.core.catalog.instantiate",
+            side_effect=lambda c: Head() if c.group == "heads" else instantiate(c),
+        ):
             state = torch.random.get_rng_state()
             self.assertTrue(preview(self.model)["ok"])
             torch.testing.assert_close(torch.random.get_rng_state(), state)
-        with patch("puzuo.core.catalog.instantiate", return_value=WrongWidth()):
+        with patch(
+            "puzuo.core.catalog.instantiate",
+            side_effect=lambda c: (
+                WrongWidth() if c.group == "heads" else instantiate(c)
+            ),
+        ):
             report = preview(self.model)
         self.assertFalse(report["ok"])
         self.assertIn("decision head must output", report["conflicts"][0]["message"])

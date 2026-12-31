@@ -5,10 +5,11 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-from shutil import copytree
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+
+import yaml
 
 from test_inference import save_tiny_qwen3, tiny_qwen_tokenizer
 
@@ -114,7 +115,9 @@ class CandidateScoringTests(unittest.TestCase):
         from puzuo.core.catalog import BUNDLED_COMPONENTS
 
         self.component_dir = self.root / "components"
-        copytree(BUNDLED_COMPONENTS, self.component_dir)
+        from puzuo.core.component_manifest import init_components
+
+        init_components(self.component_dir, BUNDLED_COMPONENTS)
         self.settings = {
             "name": "candidate-review",
             "output": "../outputs/candidate-review",
@@ -341,7 +344,7 @@ class CandidateScoringTests(unittest.TestCase):
 
         return directory
 
-    def test_candidate_recipe_reports_all_conflicts_and_alternatives(self):
+    def test_candidate_recipe_reports_all_conflicts_without_edits(self):
         from puzuo.check import preview
 
         self.settings["training"]["shared_prefix_training"] = True
@@ -362,12 +365,7 @@ class CandidateScoringTests(unittest.TestCase):
             "template.material_separator",
         }
         self.assertEqual({item["code"] for item in result["conflicts"]}, expected)
-        self.assertTrue(result["alternatives"])
-        self.assertNotIn(
-            {"backbone": {"attention": "causal"}},
-            [item["changes"] for item in result["alternatives"]],
-        )
-        self.assert_suggestions_pass(result)
+        self.assertNotIn("alternatives", result)
         for command in ("check", "train"):
             with (
                 self.subTest(command=command),
@@ -377,39 +375,96 @@ class CandidateScoringTests(unittest.TestCase):
                 self.command(command, self.model)
             for code in expected:
                 self.assertIn(f"[{code}]", diagnostics.getvalue())
+            self.assertNotIn("Verified fixes", diagnostics.getvalue())
+            self.assertIn("readout: candidate-last", diagnostics.getvalue())
+            self.assertIn("head: mlp", diagnostics.getvalue())
+        self.assertFalse(self.output.exists())
 
-    def assert_suggestions_pass(self, result):
-        from copy import deepcopy
-        from puzuo.check import preview
+    def failed_command(self, *args):
+        from puzuo.cli import main
 
-        original = self.recipe.read_bytes()
-        try:
-            for item in result["alternatives"]:
-                actual = deepcopy(self.settings)
-                for key, value in item["changes"].items():
-                    if isinstance(value, dict) and isinstance(actual.get(key), dict):
-                        actual[key].update(value)
-                    else:
-                        actual[key] = value
-                self.recipe.write_text(json.dumps(actual))
-                report = preview(self.model)
-                self.assertTrue(report["ok"], (item, report["conflicts"]))
-        finally:
-            self.recipe.write_bytes(original)
+        with (
+            redirect_stdout(StringIO()) as output,
+            redirect_stderr(StringIO()) as error,
+            self.assertRaises(SystemExit) as exit_code,
+        ):
+            main(list(map(str, args)))
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertNotIn("\x1b", error.getvalue())
+        self.assertFalse(self.output.exists())
+        return output.getvalue(), error.getvalue()
 
-    def test_check_suppresses_a_suggested_validation_file_that_does_not_exist(self):
+    def test_conflict_locates_keys_and_shapes_on_stderr(self):
+        self.settings["head"] = "mlp"
+        source = yaml.safe_dump(self.settings, sort_keys=False)
+        self.recipe.write_text(source)
+        line = source.splitlines().index("head: mlp") + 1
+        stdout, check = self.failed_command("check", self.model, "--json")
+        report = json.loads(stdout)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["conflicts"][0]["fields"], ["head", "readout"])
+        self.assertNotIn("alternatives", report)
+        self.assertRegex(check, rf"line {line}\s+head: mlp")
+        self.assertIn("readout.question_features", check)
+        self.assertIn("one vector per candidate", check)
+        self.assertNotIn("Verified fixes", check)
+        self.assertIn("[B, C, H]", check)
+        self.assertIn("[B, H]", check)
+        for command in ("check", "train"):
+            output, message = self.failed_command(
+                command, self.recipe, "--device", "cpu"
+            )
+            self.assertEqual(output, "")
+            self.assertEqual(message.partition("\n")[2], check.partition("\n")[2])
+        self.assertEqual(self.recipe.read_text(), source)
+
+    def test_training_overrides_are_reported(self):
+        _, error = self.failed_command(
+            "train", self.model, "--eval-steps", "5", "--device", "cpu"
+        )
+        self.assertRegex(error, r"--eval-steps\s+training.eval_steps: 5")
+        self.assertIn("training.eval_steps requires data.validation", error)
+        self.assertNotIn("eval_steps: null", error)
+        self.assertNotIn("Verified fixes", error)
+
+    def test_layout_errors_distinguish_default_and_explicit_settings(self):
+        self.settings["template"] = "joint"
+        self.write_recipe()
+        stdout, error = self.failed_command("check", self.model, "--json")
+        report = json.loads(stdout)
+        self.assertEqual(report["conflicts"][0]["code"], "template.layout")
+        self.assertRegex(error, r"default\s+question_layout: independent")
+        self.assertIn("template: joint", error)
+        self.assertNotIn("alternatives", report)
+
+        self.settings["template"] = "independent"
+        self.settings["backbone"]["attention"] = "bidirectional"
+        self.write_recipe()
+        stdout, error = self.failed_command("check", self.model, "--json")
+        self.assertIn("[backbone.layout]", error)
+        self.assertIn("attention: bidirectional", error)
+        self.assertNotIn("alternatives", json.loads(stdout))
+
+    def test_unknown_component_suggests_discovery_without_changing_the_recipe(self):
+        self.settings["head"] = "missing-head"
+        self.write_recipe()
+        output, error = self.failed_command("check", self.model, "--json")
+        self.assertNotIn("alternatives", json.loads(output))
+        self.assertIn("[component.missing]", error)
+        self.assertIn("head: missing-head", error)
+        self.assertIn("candidate-linear", error)
+        self.assertIn("puzuo components list --kind heads", error)
+
+    def test_check_identifies_missing_validation_split(self):
         from puzuo.check import preview
 
         self.settings["training"]["eval_steps"] = 1
         self.write_recipe()
         result = preview(self.model)
-        self.assertEqual(
-            [item["changes"] for item in result["alternatives"]],
-            [{"training": {"eval_steps": None}}],
-        )
-        self.assert_suggestions_pass(result)
+        self.assertEqual(result["conflicts"][0]["code"], "training.validation_split")
+        self.assertNotIn("alternatives", result)
 
-    def test_joint_candidate_head_offers_working_layout_and_head_repairs(self):
+    def test_joint_candidate_head_reports_required_features(self):
         from puzuo.check import preview
 
         self.settings.update(
@@ -423,12 +478,8 @@ class CandidateScoringTests(unittest.TestCase):
         original = self.recipe.read_bytes()
         result = preview(self.model)
         self.assertEqual(self.recipe.read_bytes(), original)
-        edits = [item["changes"] for item in result["alternatives"]]
-        self.assertEqual(edits[0], {"head": "linear"})
-        self.assertTrue(
-            any(change.get("question_layout") == "independent" for change in edits)
-        )
-        self.assert_suggestions_pass(result)
+        self.assertEqual(result["conflicts"][0]["code"], "head.candidate_features")
+        self.assertNotIn("alternatives", result)
 
     def test_candidate_template_capability_requires_option_end_and_checks_real_samples(
         self,
@@ -475,7 +526,7 @@ class CandidateScoringTests(unittest.TestCase):
             message = diagnostics.getvalue()
             self.assertIn("[readout.candidate_positions]", message)
             self.assertIn("train.jsonl:2: question 'two'", message)
-            self.assertIn("template: independent", message)
+            self.assertIn("template: candidate", message)
 
     def test_training_parameters_are_validated_at_each_entry_point(self):
         self.settings["training"]["epochs"] = 0
@@ -506,7 +557,4 @@ class CandidateScoringTests(unittest.TestCase):
             ["readout.candidate_tokenizer"],
         )
         self.assertEqual(result["conflicts"][0]["missing"], ["template.token_offsets"])
-        self.assertEqual(
-            result["alternatives"][0]["changes"],
-            {"readout": "question-mean", "head": "linear"},
-        )
+        self.assertNotIn("alternatives", result)

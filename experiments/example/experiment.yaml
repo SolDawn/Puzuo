@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=../../puzuo/schemas/experiment.schema.json
+experiment:
+  name: readout-study
+  base: ../../recipes/example/model.yaml
+  search: grid
+  combinations:
+    readout: [question-mean, question-last]
+    head: [linear, mlp]
+    training.head_lr: [1e-4, 3e-4]
+    training.best_model.metric: [nll]
+  objective:
+    metric: nll
+    mode: min
+  split: validation
+  retries: 1
+  export_best: false

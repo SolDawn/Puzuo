@@ -1,0 +1,4 @@
+{"tokens": ["Mina", "visits", "Cairo"], "labels": {"PER": "person", "LOC": "location", "O": "other"}, "tags": ["PER", "O", "LOC"]}
+{"tokens": ["Lyon", "welcomes", "Kai"], "labels": {"PER": "person", "LOC": "location", "O": "other"}, "tags": ["LOC", "O", "PER"]}
+{"tokens": ["Aya", "met", "Luis", "in", "Lima"], "labels": {"PER": "person", "LOC": "location", "O": "other"}, "tags": ["PER", "O", "PER", "O", "LOC"]}
+{"tokens": ["Alex", "moved", "to", "Oslo"], "labels": {"PER": "person", "LOC": "location", "O": "other"}, "tags": ["PER", "O", "O", "LOC"]}

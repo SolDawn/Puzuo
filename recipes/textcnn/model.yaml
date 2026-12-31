@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: textcnn
+tuner: frozen
+network:
+  inputs:
+    - {id: text, source: prompt, encoder: embedding}
+  nodes:
+    - {id: tokens, from: text, block: {name: project, width: 64}}
+    - {id: short, from: tokens, block: {name: conv1d, kernel: 3}}
+    - {id: medium, from: tokens, block: {name: conv1d, kernel: 5}}
+    - {id: long, from: tokens, block: {name: conv1d, kernel: 7}}
+    - {id: a, from: short, block: {name: pool, mode: max}}
+    - {id: b, from: medium, block: {name: pool, mode: max}}
+    - {id: c, from: long, block: {name: pool, mode: max}}
+    - {id: ab, from: [a, b], block: concat}
+    - {id: result, from: [ab, c], block: concat}
+  output: result
+readout: question-mean
+head: {name: mlp, hidden_size: 32}
+training:
+  batch_size: 2
+  gradient_accumulation: 1

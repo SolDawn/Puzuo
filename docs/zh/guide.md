@@ -1,8 +1,8 @@
 # 上手指南
 
-[README](../../README.zh-CN.md) · [配置参考](reference.md) · [命令说明书](commands.md) · [组件与扩展](components.md) · [产物与部署](artifacts.md)
+[文档目录](README.md) · [配方库](../../recipes/README.md) · [组件索引](catalog.md) · [配置](reference.md) · [命令](commands.md) · [English](../en/guide.md)
 
-从零到跑通一个决策模型。全程可以在 CPU 上完成，只需要一份小权重。
+本指南用本地 Qwen3-0.6B 权重和三条训练记录，带你完成审核模型的训练、评估、导出和首次预测。暂时没有权重时，可以先跑[离线示例](../../README.zh-CN.md#快速开始)。
 
 ---
 
@@ -22,7 +22,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| Python | 最低 3.10，推荐 3.12 |
+| Python | 最低 3.11，推荐 3.12 |
 | 操作系统 | 使用有兼容 PyTorch 构建的系统。多卡 CUDA 示例使用 Linux。 |
 | GPU | 可选。小模型（0.6B 级别）CPU 可跑通全流程 |
 | 主干权重 | 一份**本地**的未量化文本模型目录，铺作不联网下载 |
@@ -32,42 +32,78 @@
 
 ## 二、安装
 
-克隆仓库后，按设备选择安装方式。后续教程命令都在仓库根目录执行。每个 Python 环境只需安装一次。
+建议在新虚拟环境里安装。下面以 Linux 和 macOS 为例，Windows PowerShell 用户可用 `.venv\Scripts\Activate.ps1` 激活。
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+```
+
+先按硬件选择一种 PyTorch 安装方式，再从源码和 PyPI 中选择一种方式安装铺作。
+
+### 纯 CPU 环境
+
+Linux 或 Windows 机器可以先安装 CPU 版 PyTorch，避免额外下载 GPU 依赖。
+
+```bash
+python -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+```
+
+没有 GPU 时铺作自动使用 CPU。有 GPU 时也可以用 `--device cpu` 指定在 CPU 上运行。
+
+### GPU 环境
+
+按 [PyTorch 安装指南](https://pytorch.org/get-started/locally/)为当前硬件安装 PyTorch 2.13 或 2.14。使用 NVIDIA GPU 时，训练前先检查 CUDA 环境。
+
+```bash
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.device_count())"
+```
+
+预期输出包含 `True`，设备数量至少为 1。若返回 `False`，先检查当前 Python 环境、驱动和 PyTorch 安装版本。
+
+### 获取示例与源码
+
+本教程会用到仓库里的 `recipes/`、`data/` 和 `examples/`。后续命令均在仓库根目录执行。若已安装对应版本的 wheel，跳过最后一行的可编辑安装。
 
 ```bash
 git clone https://github.com/SolDawn/Puzuo.git
 cd Puzuo
+python -m pip install -e .
 ```
 
-默认安装包含检查、训练、评测、导出和推理所需的依赖。开发 Puzuo 时使用 `pip install -e '.[dev]'`，它会一并安装构建、覆盖率、类型检查和 lint 工具。
+开发框架时可改用 `python -m pip install -e '.[dev]'`，同时安装构建、覆盖率、类型检查和代码检查工具。
 
-### GPU 环境
+### 使用 PyPI 包
+
+只需要命令行工具和 Python 库时，可直接安装 wheel，跳过源码安装。本指南需要 1.0.0 或更高版本。若[软件源](https://pypi.org/project/puzuo/)只有 0.x，请使用上方的源码安装方式。
 
 ```bash
-pip install -e .
+python -m pip install "puzuo>=1.0.0"
 ```
 
-请选择适合设备的 PyTorch 构建版本。安装包声明支持的依赖范围。CI 同时验证 Transformers 5.12.1 的固定环境，以及由安装器选出的范围内最新版。当前内置主干都支持这套固定环境。Puzuo 按实际选中的权重和主干检查运行环境，当前依赖加载不了该主干时会给出提示。[CI 固定环境](../../.github/ci-constraints.txt) · [支持的依赖范围](../../pyproject.toml)
+安装后可运行 `puzuo init` 创建自己的配方。wheel 不包含教程的示例文件。
 
-### 纯 CPU 环境
+<details>
+<summary><b>从旧环境升级</b></summary>
 
-先装 CPU 版 torch，再装其余依赖，避免拉到 CUDA 轮子：
+从 Python 3.10 升级时，请新建 Python 3.11 或更高版本的环境。使用 TorchAO 0.18、Transformers 5.25.1 至 5.27.x，以及 PEFT 0.21 或 0.22。旧版 PEFT 在 VeRA 训练时会调用 TorchAO 已移除的接口。升级后请按 PyTorch 和 CUDA 版本重新安装 FlashAttention 等可选原生扩展。
 
-```bash
-pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -e .
-```
+完整 CI 会验证[固定环境](../../.github/ci-constraints.txt)和[依赖范围](../../pyproject.toml)内的最新版。对实际配方运行 `puzuo check`，检查所选权重与主干适配器是否匹配。
 
-纯 CPU 环境会自动使用 CPU。有 GPU 时也可以通过 `--device cpu` 指定在 CPU 上运行。
+</details>
 
 ### 验证安装
 
 ```bash
+python -m pip check
 puzuo --help
 puzuo components list
+puzuo components show candidate-last
+puzuo components compatible --readout candidate-last --type choice
 ```
 
-帮助页列出可用命令。组件清单同时列出框架支持项和可选组件，查看清单无需加载权重。
+帮助页列出可用命令。组件清单同时列出框架支持项和可选组件，查看清单无需加载权重。`show` 展示用途和限制，`compatible` 按已选条件筛选搭配。
 
 ---
 
@@ -111,9 +147,9 @@ training:
   epochs: 1
 ```
 
-跟着教程直接使用这份配方即可。创建自己的模型时，可以复制到 `recipes/<名称>/model.yaml`，再设置名称、权重和数据路径。要切换评分头，可写 `head: mlp`。其他可用名称通过 `puzuo components list` 查看。
+跟着教程直接使用这份配方即可。创建自己的模型时，运行 [`puzuo init recipes/my-model`](commands.md#init--交互式生成配方)，选好本地权重和标注数据，按提示搭配组件，最后预览并确认 YAML。要切换评分头，可写 `head: mlp`。其他可用名称通过 `puzuo components list` 查看。
 
-配方省略 `types` 时，逐候选读出自动选用 `choice`。独立布局的三种内置读出共用独立题模板，仅 `question-last` 在末尾插入取分锚点，请用目标分词器执行 `check`。
+配方省略 `types` 时，逐候选读出自动选用 `choice`。独立布局的内置读出共用独立题模板，仅 `question-last` 在末尾插入取分锚点，请用目标分词器执行 `check`。
 
 ### 路径规则
 
@@ -129,7 +165,7 @@ training:
 
 ## 五、准备数据
 
-把项目的 JSONL 放在根目录的 `data/<名称>/` 下，多份配方就能共用同一份数据。在 YAML 的 `data:` 段里，以配方所在目录为基准填写各分片路径。例如，`recipes/order-review/model.yaml` 可以把 `data.train` 设为 `../../data/order/train.jsonl`。
+把项目的 JSONL 放在根目录的 `data/<名称>/` 下，多份配方就能共用同一份数据。在 YAML 的 `data:` 段里，以配方所在目录为基准填写各分片路径。例如，`recipes/review/model.yaml` 可以把 `data.train` 设为 `../../data/order/train.jsonl`。
 
 只调学习率后再次运行 `puzuo train`，训练会自动复用缓存里已分词的数据。若只改了验证集，训练集的分片仍可复用。[分片复用规则](artifacts.md#版本分片与共享缓存)
 
@@ -162,7 +198,9 @@ training:
 
 题目对象只允许 `type`、`instructions`、`criteria` 三个键，多余字段报错。JSON 里重复键也报错。空行会被跳过。
 
-### 三种题型
+### 示例中的三种题型
+
+这三种题型是整题读出的默认组合。多标签、回归、排序和序列标注的目标格式见[任务与数据](assembly.md#选择目标和数据)。
 
 **`noul` · 是否题**（固定两个选项）
 
@@ -253,38 +291,44 @@ puzuo check recipes/example/model.yaml
 1. 解析 `model.yaml`，定位每个组件的实际文件
 2. 比对组件之间的能力声明，找出搭不上的组合
 3. 选用 LoRA 时在 meta 设备验证注入，在 CPU 用模拟隐藏状态检查读出与评分头的输出形状
-4. 渲染所有分片并展示训练集前三条记录的提示词和取分位置。
+4. 渲染所有分片并展示训练集前三条记录的 token 数和取分位置。
 
 输出大致长这样：
 
 ```
-review  /path/to/Puzuo/recipes/example/model.yaml
-output             /path/to/Puzuo/outputs/review
-components         /path/to/Puzuo/components
-backbone  /path/to/Puzuo/weights/Qwen3-0.6B  (qwen3)
-attention causal
-tasks     noul, choice, score
-...
-readouts/question-mean        core (default)
-heads/linear                   bundled (default)
-...
-Sample 1, question needs_review (60 tokens)
-Material:
-...
-mean_range           [0, 60]
-options              {"false": "No review needed", "true": "Manual review needed"}
+Puzuo  /  Check  /  review
+  Result        Passed  |  scope train  |  model shapes verified
+  Recipe        recipes/example/model.yaml
+  Output        outputs/review
+  Backbone      weights/Qwen3-0.6B  |  qwen3
+  Layout        independent  |  causal
+  Tasks         noul, choice, score
+
+Components
+  Component               Origin     Selection
+  heads/linear            component  default
+  readouts/question-mean  core       default
+  ...
+
+Training preview
+  Sample  Question      Tokens  Readout
+       1  needs_review      60  mean [0, 60)
+  ...
 ```
 
-组合有冲突时退出码为 `2`，并打印建议改法：
+例如，`candidate-last` 为每个候选项输出一个向量，`mlp` 需要每道题一个向量。遇到这组冲突，`check` 和新训练的预检会以退出码 `2` 停止。可以按行号找到两个选项，选择保留其中一个。
 
+```text
+Puzuo  /  Check  /  1 conflict
+  Recipe        recipes/review/model.yaml
+
+1  [head.candidate_scores] the readout returns one vector per candidate [B, C, H], but the head expects one per question [B, H]
+  line 9        head: mlp
+  line 8        readout: candidate-last
+  Needs         readout.question_features
 ```
-[head.candidate_scores] the selected head cannot score candidate features
-  Uses a shared linear weight row to score each candidate.
-    head: candidate-linear
-  Pools the full prompt and uses a linear head.
-    readout: question-mean
-    head: linear
-```
+
+想保留逐候选读出，可以运行 `puzuo components compatible --type choice --readout candidate-last` 查看可选评分头和其他选项受限的原因。自行选择后重新运行 `puzuo check`。
 
 预览验证集第 1 行的渲染结果：
 
@@ -311,12 +355,12 @@ puzuo evaluate outputs/review/v1 --output outputs/review/v1/reports/validation.j
 ### 第 4 步 · 导出
 
 ```bash
-puzuo export outputs/review/v1
+puzuo export outputs/review/v1 --verify --bundle --sample recipes/example/request.json
 ```
 
-使用训练后的评分头与主干，LoRA 训练会同时合并适配器。产物写入 `outputs/review/v1/export/`。设 `training.export_on_finish: true` 可以在训练后自动合并。导出包含分词器、评分头、独立模板和推理配置。溯源记录保存在旁边的目录。[导出结构](artifacts.md#合并与部署)
+默认合并主干、LoRA 适配器和评分头，写入 `outputs/review/v1/export/`。`--verify` 读取验证集，逐任务比较检查点和重新加载的模型。`--bundle` 会保存模型卡、依赖清单和 `--sample` 提供的样例。查看[交付文件](artifacts.md#验收后交付哪些文件)了解各项报告。
 
-有校准分片时，导出会为所选检查点拟合温度。要复用第 3 步报告的温度，可在导出命令后加上 `--evaluation outputs/review/v1/reports/validation.json`。报告须使用同一检查点、部署策略和校准集。用 `--uncalibrated` 可以指定单位温度，用 `--sample recipes/example/request.json` 可以在产物发布前试跑一次预测。
+自己的数据只有训练集时，先去掉 `--verify`。有校准集时，导出会为所选检查点拟合温度。要复用第 3 步报告的温度，可加 `--evaluation outputs/review/v1/reports/validation.json`。报告须来自同一检查点、部署策略和校准集。`--uncalibrated` 指定单位温度。
 
 ### 第 5 步 · 推理
 
@@ -374,7 +418,7 @@ puzuo infer --model outputs/review/v1/export \
 | `resume definition differs in: ...` | 续训时权重/数据/组件/训练设置变了 | 按提示开新版本，不要强行续训 |
 | `base weights differ from the run definition` | 权重文件被改过或换了路径 | 用 `--base` 指到新位置，或 `--verify-weights` 重核 |
 
-配方校验会返回结构化的冲突码，并在有可用改法时给出已验证的建议。`puzuo check <模型.yaml> --json` 可以查看结构化报告及可用的建议。
+运行 `puzuo check recipes/example/model.yaml --json` 查看冲突码、相关字段和缺失能力。
 
 ---
 

@@ -11,8 +11,8 @@ class OrdinalHead:
             raise ValueError("ordinal head takes no options")
 
     def validate_rows(self, rows):
-        levels = rows.get("score", [])
-        if rows.keys() != {"score"} or levels != list(range(len(levels))):
+        levels = next(iter(rows.values()), [])
+        if len(rows) != 1 or levels != list(range(len(levels))):
             raise ValueError(
                 "ordinal requires consecutive score rows starting at zero, in level order"
             )

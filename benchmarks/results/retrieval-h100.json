@@ -1,0 +1,149 @@
+{
+  "hardware": "1 x NVIDIA H100 80GB HBM3",
+  "versions": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0"
+  },
+  "seed": 17,
+  "epochs": 4,
+  "max_steps": 4,
+  "gradient_accumulation": 1,
+  "training": [
+    {
+      "recipe": "siamese-retrieval",
+      "backbone": "bge-small-zh-v1.5",
+      "batch_size": 8,
+      "loss": [
+        0.7376719117164612,
+        0.7357214689254761,
+        0.7180672883987427,
+        0.7139289975166321
+      ],
+      "grad_norm": [
+        2.560837507247925,
+        2.341261863708496,
+        2.109083414077759,
+        1.9671757221221924
+      ],
+      "validation_views": 9,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0007166266441345215
+    },
+    {
+      "recipe": "cross-encoder",
+      "backbone": "bge-small-zh-v1.5",
+      "batch_size": 4,
+      "loss": [
+        0.5647702217102051,
+        0.7877215147018433,
+        0.7783364057540894,
+        0.5470178127288818
+      ],
+      "grad_norm": [
+        1.9619128704071045,
+        1.4969841241836548,
+        1.4861196279525757,
+        1.9480457305908203
+      ],
+      "validation_views": 9,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0003510713577270508
+    },
+    {
+      "recipe": "textcnn",
+      "backbone": "Qwen3-0.6B",
+      "batch_size": 2,
+      "loss": [
+        0.9412469267845154,
+        1.0228972434997559,
+        1.0601346492767334,
+        1.0132637023925781
+      ],
+      "grad_norm": [
+        0.6864739060401917,
+        1.0167948007583618,
+        2.48698091506958,
+        2.1482067108154297
+      ],
+      "validation_views": 3,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0
+    },
+    {
+      "recipe": "gqa-encoder",
+      "backbone": "Qwen3-0.6B",
+      "batch_size": 2,
+      "loss": [
+        0.8411134481430054,
+        1.2240474224090576,
+        0.8788381814956665,
+        1.5263166427612305
+      ],
+      "grad_norm": [
+        1.277016520500183,
+        3.6004674434661865,
+        5.965273380279541,
+        7.215212821960449
+      ],
+      "validation_views": 3,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0
+    },
+    {
+      "recipe": "gated-fusion",
+      "backbone": "Qwen3-0.6B",
+      "batch_size": 2,
+      "loss": [
+        0.8874408006668091,
+        1.0888786315917969,
+        0.9528796672821045,
+        1.18336820602417
+      ],
+      "grad_norm": [
+        0.582118570804596,
+        1.0099104642868042,
+        1.745458960533142,
+        2.3529560565948486
+      ],
+      "validation_views": 3,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0
+    }
+  ],
+  "ranking": {
+    "data": "recipes/siamese-retrieval/validation.jsonl",
+    "retriever_steps": 4,
+    "reranker_steps_4": {
+      "queries": 3,
+      "documents": 3,
+      "shortlist": 3,
+      "retrieval": {
+        "recall@1": 1.0,
+        "mrr@1": 1.0
+      },
+      "reranked": {
+        "recall@1": 0.0,
+        "mrr@1": 0.0
+      }
+    },
+    "reranker_steps_48": {
+      "queries": 3,
+      "documents": 3,
+      "shortlist": 3,
+      "retrieval": {
+        "recall@1": 1.0,
+        "mrr@1": 1.0
+      },
+      "reranked": {
+        "recall@1": 0.3333333333333333,
+        "mrr@1": 0.3333333333333333
+      }
+    }
+  }
+}

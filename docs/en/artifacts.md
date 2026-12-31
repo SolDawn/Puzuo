@@ -1,18 +1,24 @@
 # Training Artifacts and Deployment
 
-[Guide](guide.md) · [Configuration](reference.md) · [Command Manual](commands.md)
+[Documentation](README.md) · [Recipes](../../recipes/README.md) · [Component catalog](catalog.md) · [Configuration](reference.md) · [Commands](commands.md) · [简体中文](../zh/artifacts.md)
+
+> [Training logs and events](#training-logs-and-events) · [Checkpoints](#checkpoints) · [Merge and deployment](#merge-and-deployment) · [Prepared splits and shared cache](#prepared-splits-and-shared-cache)
 
 Recipes under `recipes/` default to `outputs/<name>/` next to the `recipes/` directory. For recipes elsewhere, the default is `../outputs/<name>/` relative to the recipe directory. Set `output` in `model.yaml` to use a different location. Passing a recipe directory or its `model.yaml` selects the same location.
 
 ```text
-outputs/order-review/v1/
+outputs/review/v1/
 ├── logs/
 │   ├── train.log
-│   └── metrics.jsonl
+│   ├── metrics.jsonl
+│   └── events.jsonl
+├── reports/                             # Planning or evaluation reports when requested
+├── annotations.json                     # runs tag
 ├── run.yaml
 ├── components/
 ├── prepared/                            # With data.snapshot_prepared: true
 ├── checkpoints/
+│   ├── best.json                        # training.best_model
 │   └── step-00000500/
 │       ├── adapter_config.json
 │       ├── adapter_model.safetensors
@@ -27,22 +33,35 @@ The tree shows a LoRA checkpoint. Single-GPU and DDP full tuning write the FP32 
 
 A PiSSA run also contains `pissa-initial.safetensors` with the initial A/B factors and each layer’s scale. Each checkpoint verifies that file against `pissa-initial.sha256`. Evaluation, resume and export reconstruct the residual from the original base weights and those factors. The raw checkpoint adapter expects that residual. For deployment from the original base, use Puzuo’s merged export. Move the whole version directory when relocating a run. A resumed version gets its own copy of the factors. The final `export/` is standalone. The `pissa_setup_seconds` field in `training_summary` measures initialization or restore time. `pissa_stage_seconds` breaks this down into projection copies, PEFT initialization, factor extraction and I/O, residual reconstruction, adapter installation and checksum. Residual reconstruction runs in bounded FP32 tiles on the device holding the weights. Evaluation reports include the selected `lora_options`.
 
-The version directory’s `run.yaml` is a run snapshot with weight and data fingerprints. Use `puzuo train --resume outputs/order-review/v1` to continue the run, or edit the original recipe to start a new experiment.
+The version directory’s `run.yaml` is a run snapshot with weight and data fingerprints. Use `puzuo train --resume outputs/review/v1` to continue the run, or edit the original recipe to start a new experiment.
 
-An interactive terminal shows completed and total optimizer steps, loss, learning rates by parameter group, questions and forward tokens per second, and ETA on one line. Redirecting stderr or submitting a batch job produces one line per log interval. Rank zero reports the global counters in distributed training.
+## Training logs and events
+
+Training starts with the assembled components, view counts, effective batch settings, parallelism and optimizations. Two live lines adapt to the terminal width. The final summary shows elapsed time, mean loss by task, the fraction of rank-zero microbatches using shared prefixes and the highest peak allocation across GPUs. Rank zero writes the logs.
 
 | File | Contents |
 | --- | --- |
 | `logs/train.log` | Text log starting at training model load, including the training settings summary, validation results, checkpoint paths and automatic export result |
+| `reports/planning.json` | Generated for automatic planning or recovery with a microbatch limit. Records the backend, batch size, token budget and prefix settings. [Compare with actual metrics](training-export.md#check-training-performance). |
 | `logs/metrics.jsonl` | One JSON object per line with a UTC timestamp and global optimizer step, for comparing runs or plotting curves |
+| `logs/events.jsonl` | Run events in emission order, including every record from `metrics.jsonl`. Follow this file with `tail -f`. |
+
+Both JSONL files include `schema_version` (currently 1), `run_id`, `event`, UTC `time` and optimizer `step`. The `events_file` field of `puzuo runs show RUN --json` locates the event stream.
+
+- Selection emits `best_checkpoint` and may emit `early_stopping`. A dashboard pause emits `pause_requested` and `run_paused`. Both latest and best are retained, even with a limit of 1. See [experiments and workbench](workbench.md).
+- `run_started` follows snapshot creation, before step restoration. `training_started` follows model setup or restoration.
+- On `train`, `loss_mean` averages the last 20 completed optimizer steps in this run, including unlogged steps. `grad_norm` is measured before clipping. `allocated_bytes` is the current CUDA allocation on rank zero, or `null` on CPU.
+- Validation emits `validation_started` and `validation`. Saving emits `checkpoint_started` and `checkpoint_saved`. Background saves report the checkpoint step once the write completes.
+- Automatic export emits `export_started` and `export_completed`. On export failure, `training_summary.status` is `export_failed` and the saved checkpoint remains available.
+- Success emits `run_completed`. Caught errors and keyboard interrupts emit `run_failed` or `run_interrupted` with the phase and latest saved checkpoint. A forced termination may leave no final event.
 
 A `train` event records the current optimizer step’s loss, the learning rates used by group (for example `lora_A`, `lora_B` and `head` for LoRA+), cumulative question count, and forward tokens. Each version records its first and last completed steps and every `training.logging_steps` steps. Throughput and ETA use the wall time since this version started stepping. Resuming continues global steps and counters and measures elapsed time and throughput for the new version.
 
 With `training.eval_steps` enabled, each validation adds a `validation` event with the actual choice strategy and metrics grouped by question type. Separate reports from `evaluate --output` go to the requested path.
 
-A run saves the selected head's Python source and assets in `components/`. Evaluation, resume and export use this snapshot and verify its fingerprint. The run definition embeds the template, labels and backbone settings derived from framework code. Resume, evaluation and export verify the saved backbone settings against the installed adapter.
+A run saves selected Python sources and assets, templates, labels, options and dependency identities. Resume, evaluation and export verify the snapshot. Checkpoint digests live in `checksums.json`. Use `puzuo runs verify RUN` to check integrity.
 
-Use `puzuo runs list` from the project root to find versions and `puzuo runs show outputs/order-review/v1` to inspect their saved artifacts.
+Use `puzuo runs list` from the project root to find versions and `puzuo runs show outputs/review/v1` to inspect their saved artifacts.
 
 ### Compatibility across versions
 
@@ -65,15 +84,15 @@ training:
 
 Checkpoints are saved at the configured optimizer-step interval and when training finishes successfully. If the final step falls on the interval, it is saved once. The oldest checkpoint in the current run is pruned after the new one has been fully saved. Keep three with `save_total_limit: 3`.
 
-Set `save_steps: null` to save a resumable checkpoint only at the end. Set `save_total_limit: 0` to save only the final model weights for testing or export. Resuming requires `training_state.pt`.
+Set `save_steps: null` to disable periodic saves. Set `save_total_limit: 0` to save only the final model weights for testing or export. Resuming requires `training_state.pt`.
 
 ```bash
-puzuo train --resume outputs/order-review/v1 --max-steps 1200
-puzuo evaluate outputs/order-review/v1 --split test
-puzuo export outputs/order-review/v1 --device cpu
+puzuo train --resume outputs/review/v1 --max-steps 1200
+puzuo evaluate outputs/review/v1 --split test
+puzuo export outputs/review/v1 --device cpu
 ```
 
-These commands select the latest checkpoint when given the run directory. Pass a path such as `outputs/order-review/v1/checkpoints/step-00000500` to select an exact step. Resuming creates a new run version. `--max-steps` includes completed optimizer steps. Tests print metrics by default. Use `--output` for a summary file and `--predictions` for per-question results.
+These commands select the latest checkpoint when given the run directory. Pass a path such as `outputs/review/v1/checkpoints/step-00000500` to select an exact step. Resuming creates a new run version. `--max-steps` includes completed optimizer steps. Tests print metrics by default. Use `--output` for a summary file and `--predictions` for per-question results.
 
 ## Merge and deployment
 
@@ -91,11 +110,25 @@ Every answer code is stored once in `head.rows`. Each task reads an ordered rang
 
 `provenance/<export-name>.json` records checkpoint identity, training and component settings, dependency fingerprints and calibration method and source. `integrity.json` verifies the tokenizer, template, configuration, head, and backbone weights. It covers the single weights file or the shard index and every referenced shard. Put experiment launch scripts, scheduler logs and comparisons under `experiments/<name>/` and keep framework-owned logs under the run's `logs/`.
 
-By default the export records `head.type` and `head.implementation_sha256`. Puzuo looks up that name in the serving project's `components/`, or in the package's defaults when the project has no component directory, and checks the fingerprint. To carry the selected head's source with the export, use `--include-component-code` or set `training.export_include_component_code: true` for automatic export. Load an export with attached source using `infer --trust-export-code`, `evaluate --trust-export-code`, or `DecisionModel(..., trust_export_code=True)` only when you trust its source. External runtimes need an equivalent inference implementation for the exported head type.
+The `implementations` map records runtime fingerprints, options, explicit sources and dependencies. Default exports require matching local components. Attach runtime code with `--include-component-code` or `export.include_component_code: true`. After reviewing the code, load it with `--trust-export-code` or `DecisionModel(..., trust_export_code=True)`.
 
 ```bash
-puzuo infer --model outputs/order-review/v1/export --request ./request.json --device cpu
+puzuo infer --model outputs/review/v1/export --request ./request.json --device cpu
 ```
+
+### Files to deliver after verification
+
+In the [quick start](../../README.md#quick-start), `--verify --bundle --sample` adds these files to the native directory. Keep pointing `puzuo infer --model` at the entire `export/` directory.
+
+| Path under `export/` | Purpose |
+| --- | --- |
+| `reports/verification.json` | Inspect `passed` and `tasks` for differences between the checkpoint and export by task |
+| `reports/evaluation.json`, `reports/benchmark.json` | Review metrics and verification time including file I/O |
+| `model_card.json`, `requirements.txt`, `README.md` | Identify the model, dependencies and usage |
+| `request.json`, `response.json` | Replay the bundled example. Remove sensitive data before packaging |
+| `manifest.json` | Check the SHA-256 digests of the delivered files |
+
+A failed verification leaves the destination unpublished. Review the failure in the terminal and compare against an export at original precision using the same checkpoint and data. Choose a fresh `--output` directory to keep earlier exports. [Verification thresholds and format limits](training-export.md#supported-artifacts)
 
 ### INT8 export
 

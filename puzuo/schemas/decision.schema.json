@@ -114,7 +114,14 @@
           "$ref": "#/$defs/rowSelection"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": {
+        "$ref": "#/$defs/rowSelection"
+      },
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$",
+        "description": "Public name declared by a component."
+      }
     },
     "readout": {
       "type": "object",
@@ -123,7 +130,8 @@
       ],
       "properties": {
         "type": {
-          "enum": ["question-mean", "question-last", "candidate-last", "question-anchor"]
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
         }
       },
       "additionalProperties": false
@@ -235,6 +243,23 @@
               "type": "string",
               "pattern": "^[0-9a-f]{64}$"
             }
+          },
+          "options": {
+            "type": "object"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "origin": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
+          },
+          "dependencies": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
@@ -242,6 +267,39 @@
     },
     "pointwise_rows": {
       "$ref": "#/$defs/rowSelection"
+    },
+    "implementations": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "sha256"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "options": {
+            "type": "object"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "origin": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
+          },
+          "dependencies": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      }
     }
   },
   "additionalProperties": false,

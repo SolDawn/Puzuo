@@ -4,17 +4,24 @@ from dataclasses import dataclass, field
 
 import torch
 
-from ..core.tasks import CORE_TASKS, CategoricalTask, resolve_tasks
+from ..core.tasks import task_names, CategoricalTask, resolve_tasks
 from .prefix import PackedInputs, pack_inputs
 
 
-TASK_INDEX = {kind: index for index, kind in enumerate(CORE_TASKS)}
+class DecisionBatch(tuple):
+    """Keep task order alongside the existing eight tensors, also across worker processes."""
+
+    kinds: tuple[str, ...]
+    sequence_lengths: tuple[int, ...] = ()
+    stream_lengths: torch.Tensor | None = None
+    media: list[dict] | None = None
 
 
 def collate(rows, pad_token_id, head_rows=None):
     cached = "feature" in rows[0]
     sequences = rows
     anchors = None
+    word_counts = []
     if "joint_chunk" in rows[0]:
         sequences, indices, anchors = [], {}, []
         for row in rows:
@@ -22,6 +29,8 @@ def collate(rows, pad_token_id, head_rows=None):
             if key not in indices:
                 indices[key] = len(sequences)
                 sequences.append(row)
+                word_counts.append(0)
+            word_counts[indices[key]] += 1
             if not cached:
                 anchors.append((indices[key], row["question_position"]))
     if cached:
@@ -54,7 +63,10 @@ def collate(rows, pad_token_id, head_rows=None):
         if head_rows is not None
         else int(options.max())
     )
-    targets = torch.zeros((len(rows), option_width), dtype=torch.bool)
+    numeric = any(type(row["target"]) is float for row in rows)
+    targets = torch.zeros(
+        (len(rows), option_width), dtype=torch.float32 if numeric else torch.bool
+    )
     positions = (
         torch.zeros((len(rows), int(options.max())), dtype=torch.long)
         if "candidate_positions" in rows[0]
@@ -68,7 +80,10 @@ def collate(rows, pad_token_id, head_rows=None):
     )
     for index, row in enumerate(rows):
         label = row["target"]
-        targets[index, label] = True
+        if type(label) is float:
+            targets[index, 0] = label
+        elif label != []:
+            targets[index, label] = True
         count = row["num_options"]
         if positions is not None:
             positions[index, :count] = torch.tensor(
@@ -80,7 +95,18 @@ def collate(rows, pad_token_id, head_rows=None):
             )
     if anchors:
         positions = torch.tensor(anchors, dtype=torch.long)
-    return ids, mask, lengths, options, targets, answer_rows, prefixes, positions
+    batch = DecisionBatch(
+        (ids, mask, lengths, options, targets, answer_rows, prefixes, positions)
+    )
+    batch.sequence_lengths = tuple(word_counts)
+    if "media" in sequences[0]:
+        batch.media = [row["media"] for row in sequences]
+    if "stream_lengths" in sequences[0]:
+        batch.stream_lengths = torch.tensor(
+            [row["stream_lengths"] for row in sequences], dtype=torch.long
+        )
+    batch.kinds = tuple(row.get("type") for row in rows)
+    return batch
 
 
 def paired_row(row):
@@ -123,6 +149,13 @@ class TrainingBatch:
 
     features: torch.Tensor | None = None
     paired_features: torch.Tensor | None = None
+    weights: torch.Tensor | None = None
+    teacher_logits: torch.Tensor | None = None
+    teacher_hidden: torch.Tensor | None = None
+    classes: tuple = ()
+    origins: tuple = ()
+    observe: bool = False
+    observed: torch.Tensor | None = None
 
     @property
     def question_count(self):
@@ -162,6 +195,7 @@ def collate_training(
     with_pairs=False,
     attention="causal",
     shared_prefix_limit=None,
+    allow_prefix_split=True,
     tasks=None,
     attention_backend="sdpa",
 ):
@@ -175,6 +209,7 @@ def collate_training(
             pad_token_id,
             attention,
             shared_prefix_limit,
+            allow_split=allow_prefix_split,
             separate_shape=original[0].shape,
             dense_attention=attention_backend == "sdpa",
         )
@@ -190,17 +225,43 @@ def collate_training(
         ],
         dtype=torch.long,
     )
+    task_index = {kind: index for index, kind in enumerate(task_names())}
     original = torch.tensor(
-        [TASK_INDEX[row.get("original_type", row["type"])] for row in rows],
+        [task_index[row.get("original_type", row["type"])] for row in rows],
         dtype=torch.long,
     )
     batch = TrainingBatch(main, scores, original, features=collate_features(rows))
+    batch.classes = tuple(
+        (row["type"], row["option_keys"][row["target"]])
+        if type(row.get("target")) is int and "option_keys" in row
+        else None
+        for row in rows
+    )
+    if any("teacher_logits" in row for row in rows):
+        batch.teacher_logits = torch.zeros_like(main[4], dtype=torch.float32)
+        for i, row in enumerate(rows):
+            if "teacher_logits" not in row:
+                raise ValueError(
+                    "offline teacher_logits must be provided for every question"
+                )
+            batch.teacher_logits[i, : row["num_options"]] = torch.tensor(
+                row["teacher_logits"]
+            )
+        if all("teacher_hidden" in row for row in rows):
+            batch.teacher_hidden = torch.tensor(
+                [row["teacher_hidden"] for row in rows], dtype=torch.float32
+            )
+    if any("weight" in row for row in rows):
+        batch.weights = torch.tensor(
+            [row.get("weight", 1.0) for row in rows], dtype=torch.float32
+        )
     for index, row in enumerate(rows):
         if (
             getattr(tasks[row["type"]].loss, "__func__", None)
             is not CategoricalTask.loss
         ):
             batch.task_indices.setdefault(row["type"], []).append(index)
+    batch.origins = tuple(row.get("origin", {}) for row in rows)
     batch.packed = packed_input(rows, main)
     if with_pairs:
         indices, views, order = choice_pairs(rows, main[4].shape[-1])

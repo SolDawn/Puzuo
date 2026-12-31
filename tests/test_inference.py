@@ -118,27 +118,15 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertEqual(conflict["code"], "deps.missing")
         self.assertIn("pip install -e .", conflict["message"])
 
-    def test_unverified_yaml_suggestions_keep_the_failure_codes(self):
+    def test_check_runs_only_the_original_recipe_once(self):
         from puzuo.check import preview
 
-        suggestion = {
-            "conflict": "training.attention_backend",
-            "impact": "Select SDPA",
-            "changes": {"training": {"attention_backend": "sdpa"}},
-        }
-        initial = {"coverage": {}, "alternatives": [suggestion]}
-        replay = {
-            "ok": False,
-            "alternatives": [],
-            "conflicts": [{"code": "deps.missing"}],
-        }
-        with patch("puzuo.check.check_recipe", side_effect=[initial, replay]):
+        initial = {"ok": False, "conflicts": [{"code": "deps.missing"}]}
+        with patch("puzuo.check.check_recipe", return_value=initial) as check:
             report = preview(self.model)
-        self.assertFalse(report["alternatives"])
-        self.assertEqual(
-            report["coverage"]["alternative_verification"],
-            {"skipped": 1, "reasons": {"deps.missing": 1}},
-        )
+        check.assert_called_once()
+        self.assertIsNone(check.call_args.kwargs["changes"])
+        self.assertEqual(report, initial)
 
     def setUp(self):
         resource = TemporaryDirectory()
@@ -160,7 +148,9 @@ class LocalInferenceTests(unittest.TestCase):
         from puzuo.core.catalog import BUNDLED_COMPONENTS
 
         self.prompt_components = self.root / "components"
-        copytree(BUNDLED_COMPONENTS, self.prompt_components)
+        from puzuo.core.component_manifest import init_components
+
+        init_components(self.prompt_components, BUNDLED_COMPONENTS)
         self.config = {
             "name": "inspection-review",
             "backbone": {"path": "../base"},
@@ -420,7 +410,7 @@ class LocalInferenceTests(unittest.TestCase):
         cp = next((run / "checkpoints").iterdir())
         self.assertEqual(
             {p.name for p in cp.iterdir()},
-            {"training_state.pt", "decision_head.safetensors"},
+            {"training_state.pt", "decision_head.safetensors", "checksums.json"},
         )
         self.config["head"] = "mlp"
         self.write_model()
@@ -730,12 +720,18 @@ class LocalInferenceTests(unittest.TestCase):
             output = self.command("train", self.model, "--device", "cpu")
         run = self.output / "v1"
         self.assertEqual(output, f"{run}\n")
-        self.assertIn("Saved checkpoint", progress.getvalue())
-        self.assertIn("ETA 00:00:00", progress.getvalue())
+        self.assertIn("checkpoints/step-", progress.getvalue())
+        self.assertNotIn("ETA ", progress.getvalue())
         self.assertNotIn("\r", progress.getvalue())
         self.assertNotIn(b"\r", (run / "logs/train.log").read_bytes())
         row = json.loads((run / "logs/metrics.jsonl").read_text().splitlines()[0])
         self.assertEqual(set(row["learning_rates"]), {"lora"})
+        self.assertEqual(row["loss_mean"], row["loss"])
+        self.assertGreater(row["grad_norm"], 0)
+        self.assertIsNone(row["allocated_bytes"])
+        self.assertIn("Training plan", progress.getvalue())
+        self.assertIn("Training complete", progress.getvalue())
+        self.assertIn("puzuo evaluate", progress.getvalue())
         from puzuo.inference import DecisionModel
         from puzuo.recipe.model_directory import load_model
 
@@ -926,7 +922,7 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertIn("no recorded calibration split", error.getvalue())
         self.assertIn("--data FILE", error.getvalue())
 
-    def test_project_directory_uses_no_per_component_fallback(self):
+    def test_project_can_mix_local_and_bundled_components(self):
         from puzuo.core.catalog import BUNDLED_COMPONENTS
         from puzuo.recipe.model_directory import load_model
 
@@ -946,8 +942,11 @@ class LocalInferenceTests(unittest.TestCase):
             self.prompt_components / "templates/independent/independent.jinja",
         )
         model.sources["template"].unlink()
-        with self.assertRaisesRegex(ValueError, "templates/independent was not found"):
+        self.assertTrue(
             load_model(self.model)
+            .sources["template"]
+            .is_relative_to(BUNDLED_COMPONENTS)
+        )
 
     def test_output_collision_precedes_loading_and_keeps_both_destinations(self):
         output = self.root / "summary.json"
@@ -1084,6 +1083,13 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertEqual(child_summary["prepared_bytes"], views)
         step = json.loads((child / "logs/metrics.jsonl").read_text().splitlines()[0])
         self.assertEqual((step["step"], step["total_steps"]), (2, 2))
+        resumed_events = [
+            json.loads(line)
+            for line in (child / "logs/events.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual(resumed_events[1]["event"], "training_started")
+        self.assertEqual(resumed_events[1]["step"], 1)
+        self.assertEqual(step["loss_mean"], step["loss"])
         parent_step = json.loads(
             (self.root / "archived-parent/logs/metrics.jsonl")
             .read_text()
@@ -1398,7 +1404,7 @@ class LocalInferenceTests(unittest.TestCase):
             },
         )
         self.assertEqual(read_definition(run)["model"], str(first))
-        self.assertIn("validation step=3", (run / "logs/train.log").read_text())
+        self.assertIn("Validation  /  step 3", (run / "logs/train.log").read_text())
         history = [
             json.loads(line)
             for line in (run / "logs/metrics.jsonl").read_text().splitlines()
@@ -1423,13 +1429,14 @@ class LocalInferenceTests(unittest.TestCase):
                 "adapter_model.safetensors",
                 "decision_head.safetensors",
                 "training_state.pt",
+                "checksums.json",
             },
         )
         self.assertTrue((run / "components/heads/linear/__init__.py").is_file())
         self.assertFalse((run / "export/components").exists())
         self.assertEqual(
             {path.name for path in (run / "logs").iterdir()},
-            {"train.log", "metrics.jsonl"},
+            {"train.log", "metrics.jsonl", "events.jsonl"},
         )
         self.assertIn(
             "q",
@@ -1457,6 +1464,75 @@ class LocalInferenceTests(unittest.TestCase):
         self.assertEqual(Path(report["checkpoint"]), previous)
         self.assertFalse((run / "reports").exists())
 
+    def test_terminal_reports_and_machine_output(self):
+        from puzuo.cli.terminal import unstyled
+
+        class Terminal(StringIO):
+            def isatty(self):
+                return True
+
+        def terminal(*args):
+            with redirect_stdout(Terminal()) as output:
+                main(list(map(str, args)))
+            return output.getvalue()
+
+        save_tiny_qwen3(self.base)
+        checked = unstyled(terminal("check", self.model))
+        self.assertIn("Puzuo  /  Check", checked)
+        self.assertIn("Training preview", checked)
+        self.assertNotIn("train status:", checked)
+        self.assertIn(
+            "train status:",
+            terminal("check", self.model, "--split", "train", "--line", 1),
+        )
+        self.assertTrue(json.loads(terminal("check", self.model, "--json"))["ok"])
+        self.assertFalse(self.output.exists())
+
+        run = self.train()
+        self.assertEqual(
+            {f.name for f in (run / "logs").iterdir()},
+            {"events.jsonl", "metrics.jsonl", "train.log"},
+        )
+        args = ("evaluate", run, "--device", "cpu")
+        result = json.loads(terminal(*args, "--json"))
+        self.assertFalse((run / "reports").exists())
+        report = run / "reports" / "scores.json"
+        summary = unstyled(
+            terminal(*args, "--split", "validation,test", "--output", report)
+        )
+        self.assertIn("Puzuo  /  Evaluate", summary)
+        self.assertEqual(summary.count("Accuracy"), 2)
+        self.assertIn("scores.json", summary)
+        saved = json.loads(report.read_text())
+        self.assertEqual(saved["splits"]["validation"]["metrics"], result["metrics"])
+        self.assertNotIn("source_sha256", summary)
+
+        exported = unstyled(terminal("export", run, "--device", "cpu"))
+        self.assertIn("Puzuo  /  Export", exported)
+        self.assertIn("Export complete", exported)
+        self.assertIn("Calibration", exported)
+        comparison = terminal(
+            "evaluate",
+            run / "export",
+            "--data",
+            self.model / "test.jsonl",
+            "--compare",
+            run / "export",
+            "--device",
+            "cpu",
+        )
+        self.assertIn("Answer agreement", comparison)
+        self.assertIn("100.00%", comparison)
+        listing = unstyled(terminal("runs", "list", self.output))
+        self.assertIn("Puzuo  /  Runs", listing)
+        self.assertIn("Completed", listing)
+        details = terminal("runs", "show", run)
+        self.assertIn("Latest evaluation", details)
+        self.assertIn("Accuracy", details)
+        self.assertIn("events.jsonl", details)
+        self.assertEqual(json.loads(terminal("runs", "show", run, "--json"))["step"], 1)
+
+    @patch.dict(os.environ, TERM="xterm-256color")
     def test_interactive_progress_is_separate_from_saved_history(self):
         class Terminal(StringIO):
             def isatty(self):
@@ -1474,7 +1550,7 @@ class LocalInferenceTests(unittest.TestCase):
         log = (run / "logs/train.log").read_bytes()
         self.assertNotIn(b"\r", log)
         self.assertNotIn(b"\x1b", log)
-        self.assertIn(b"step=3/3", log)
+        self.assertIn(b"100% 3/3", log)
         history = [
             json.loads(line)
             for line in (run / "logs/metrics.jsonl").read_text().splitlines()
@@ -1487,6 +1563,87 @@ class LocalInferenceTests(unittest.TestCase):
         info = json.loads(self.command("runs", "show", run, "--json"))
         self.assertEqual(info["metrics_file"], str(run / "logs/metrics.jsonl"))
         self.assertEqual(info["train_log"], str(run / "logs/train.log"))
+        self.assertEqual(info["events_file"], str(run / "logs/events.jsonl"))
+        events = [
+            json.loads(line)
+            for line in Path(info["events_file"]).read_text().splitlines()
+        ]
+        self.assertEqual(
+            [e["event"] for e in events],
+            [
+                "run_started",
+                "training_started",
+                "train",
+                "validation_started",
+                "validation",
+                "train",
+                "validation_started",
+                "validation",
+                "checkpoint_started",
+                "checkpoint_saved",
+                "training_summary",
+                "run_completed",
+            ],
+        )
+        self.assertEqual({e["schema_version"] for e in events}, {1})
+        self.assertEqual(len({e["run_id"] for e in events}), 1)
+        self.assertEqual(
+            [e for e in events if e["event"] in ("train", "validation")], history
+        )
+        self.assertEqual(events[-1]["checkpoint"], info["checkpoint"])
+        self.assertEqual(events[-2]["status"], "completed")
+        with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit):
+            self.train("--progress", "plain")
+        self.assertIn("unrecognized arguments", errors.getvalue())
+
+    def test_run_events_preserve_checkpoint_on_failed_export(self):
+        save_tiny_qwen3(self.base)
+        self.config["training"]["export_on_finish"] = True
+        self.write_model()
+        with (
+            patch(
+                "puzuo.training.runner.export_checkpoint",
+                side_effect=ValueError("test export error"),
+            ),
+            redirect_stderr(StringIO()) as errors,
+            self.assertRaises(SystemExit),
+        ):
+            self.train()
+        run = self.output / "v1"
+        events = [
+            json.loads(line)
+            for line in (run / "logs/events.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual(
+            [e["event"] for e in events[-4:]],
+            ["checkpoint_saved", "export_started", "training_summary", "run_failed"],
+        )
+        self.assertEqual(events[-2]["status"], "export_failed")
+        self.assertEqual(events[-1]["phase"], "export")
+        self.assertTrue(Path(events[-1]["checkpoint"]).is_dir())
+        self.assertIn("test export error", events[-1]["message"])
+        self.assertNotIn("Training complete", errors.getvalue())
+
+    def test_interrupt_records_last_completed_step(self):
+        save_tiny_qwen3(self.base)
+        self.config["training"]["eval_steps"] = 1
+        self.write_model()
+        with (
+            patch(
+                "puzuo.training.recorder.collect_questions",
+                side_effect=KeyboardInterrupt,
+            ),
+            redirect_stderr(StringIO()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.train()
+        last = json.loads(
+            (self.output / "v1/logs/events.jsonl").read_text().splitlines()[-1]
+        )
+        self.assertEqual(
+            (last["event"], last["phase"], last["step"]),
+            ("run_interrupted", "validation", 1),
+        )
 
     def test_parallel_runs_publish_distinct_versions(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -1759,8 +1916,13 @@ class LocalInferenceTests(unittest.TestCase):
         run = self.train()
         lock = read_definition(run)
         self.assertEqual(lock["decision"]["types"], ["noul", "score"])
-        self.assertFalse(
-            any(key.startswith("tasks/") for key in lock["decision"]["component_code"])
+        self.assertEqual(
+            {"tasks/noul", "tasks/score"},
+            {
+                key
+                for key in lock["decision"]["component_code"]
+                if key.startswith("tasks/")
+            },
         )
         report = json.loads(self.command("evaluate", run, "--device", "cpu"))
         self.assertEqual(set(report["metrics"]), {"noul", "score"})
@@ -1786,22 +1948,16 @@ class LocalInferenceTests(unittest.TestCase):
         save_tiny_qwen3(self.base)
         self.config["readout"] = "narrow"
         self.write_model()
-        from puzuo.core.readouts import READOUTS
-
-        class Narrow:
-            interface_version = 1
-            supports_packed = False
-
-            def __call__(self, hidden, mask, lengths, packed):
-                return hidden[:, 0, :1]
-
-        class InputNarrow(Narrow):
-            def pool_from_inputs(self, hidden, mask, lengths, packed, inputs):
-                return self(hidden, mask, lengths, packed)
-
-        for implementation in (Narrow, InputNarrow):
-            with patch.dict(READOUTS, {"narrow": implementation}):
-                report = preview(self.model)
+        for extra in (
+            "",
+            "    def pool_from_inputs(self, hidden, mask, lengths, packed, inputs):\n        return hidden[:,0,:1]",
+        ):
+            (self.prompt_components / "readouts/narrow.py").write_text(
+                "class Narrow:\n    interface_version=1\n    supports_packed=False\n    def __call__(self, hidden, mask, lengths, packed): return hidden[:,0,:1]\n"
+                + extra
+                + "\nCOMPONENTS={'narrow':Narrow}\n"
+            )
+            report = preview(self.model)
             self.assertFalse(report["ok"])
             self.assertFalse(report["coverage"]["model_shapes"])
             self.assertIn(
@@ -1959,7 +2115,7 @@ class LocalInferenceTests(unittest.TestCase):
         self.base.mkdir()
         (self.base / "config.json").write_text(json.dumps({"model_type": "unadapted"}))
         old_profiles = self.prompt_components / "backbones"
-        old_profiles.mkdir()
+        old_profiles.mkdir(exist_ok=True)
         (old_profiles / "unadapted.json").write_text(
             json.dumps({"name": "unadapted", "model_type": "unadapted"})
         )

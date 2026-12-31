@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../image-retrieval/model.yaml
+name: vision-fusion
+network:
+  inputs:
+    - {id: text, source: state.caption, encoder: main}
+    - id: picture
+      source: state.image
+      transform: {name: rgb, size: 128}
+      encoder: qwen3_5-vision
+      checkpoint: ../../weights/Qwen3.5-2B
+  nodes:
+    - {id: query, from: text, block: {name: project, width: 64}}
+    - {id: patches, from: picture, block: {name: project, width: 64}}
+    - {id: attended, from: [query, patches], block: cross-attention}
+    - {id: mixed, from: [query, attended], block: gated-fusion}
+    - {id: decision, from: mixed, block: pool}
+  output: decision
+loss: nll
+head: {name: mlp, hidden_size: 32}
+training:
+  batch_size: 4

@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: multi-task
+metrics:
+- accuracy
+- f1
+- brier
+training:
+  task_weights:
+    choice: 1.5
+    score: 1

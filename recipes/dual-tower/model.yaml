@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: dual-tower
+types: [matching]
+data:
+  train: train.jsonl
+  validation: validation.jsonl
+network:
+  inputs:
+    - {id: query, source: state.query, encoder: main}
+    - {id: document, source: state.document, encoder: main}
+  nodes:
+    - {id: left, from: query, block: {name: project, width: 64}}
+    - {id: right, from: document, share: left}
+    - {id: q, from: left, block: pool}
+    - {id: d, from: right, block: pool}
+    - {id: similarity, from: [q, d], block: cosine}
+  output: similarity
+head: {name: linear, bias: true}
+training:
+  batch_size: 2
+  gradient_accumulation: 1

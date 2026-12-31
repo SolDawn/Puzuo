@@ -1,0 +1,210 @@
+{
+  "device": "NVIDIA H100 80GB HBM3",
+  "packages": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0",
+    "puzuo": "1.0.0"
+  },
+  "package_digest": "557679345d4e4519c0125f537c8271be9c39e263d0f1c7f6912adef9085f8492",
+  "trials": [
+    {
+      "case": "sms",
+      "model": "Qwen3-0.6B",
+      "seed": 42,
+      "data": {
+        "train": {
+          "records": 4054,
+          "views": 4054,
+          "sha256": "b9481620db9755e04b7f724acbe047c7fcb46f1c0eb30288af8318073e9f24fe"
+        },
+        "test": {
+          "records": 1085,
+          "views": 1085,
+          "sha256": "8a0d67b579a38bbe7544db4649e81ed5cc4b596b4bd4db3a5db9ae015fb711c9"
+        }
+      },
+      "epochs": 2,
+      "steps": 254,
+      "training_seconds": 44.91992764547467,
+      "views_per_second": 180.49895502930127,
+      "peak_bytes": 13906460672,
+      "test": {
+        "tp": 133,
+        "fp": 4,
+        "tn": 943,
+        "fn": 5,
+        "accuracy": 0.9917050691244239,
+        "majority": 0.8728110599078341,
+        "precision": 0.9708029197080292,
+        "recall": 0.9637681159420289,
+        "f1": 0.9672727272727273
+      }
+    },
+    {
+      "case": "sms",
+      "model": "Qwen3-0.6B",
+      "seed": 43,
+      "data": {
+        "train": {
+          "records": 4054,
+          "views": 4054,
+          "sha256": "b9481620db9755e04b7f724acbe047c7fcb46f1c0eb30288af8318073e9f24fe"
+        },
+        "test": {
+          "records": 1085,
+          "views": 1085,
+          "sha256": "8a0d67b579a38bbe7544db4649e81ed5cc4b596b4bd4db3a5db9ae015fb711c9"
+        }
+      },
+      "epochs": 2,
+      "steps": 254,
+      "training_seconds": 43.4935851264745,
+      "views_per_second": 186.41829539742102,
+      "peak_bytes": 13788424192,
+      "test": {
+        "tp": 134,
+        "fp": 1,
+        "tn": 946,
+        "fn": 4,
+        "accuracy": 0.9953917050691244,
+        "majority": 0.8728110599078341,
+        "precision": 0.9925925925925926,
+        "recall": 0.9710144927536232,
+        "f1": 0.9816849816849816
+      }
+    },
+    {
+      "case": "hotel",
+      "model": "bge-small-zh-v1.5",
+      "seed": 42,
+      "data": {
+        "train": {
+          "records": 5792,
+          "views": 5792,
+          "sha256": "926faf437f273862dd9e684b721c4878af59d56db75edde37ed9338a3b4ac675"
+        },
+        "test": {
+          "records": 1504,
+          "views": 1504,
+          "sha256": "a4de72bd8b9e6afe861a501d9ef6fa8065080508de6882ef5052e86adb17d9f8"
+        }
+      },
+      "epochs": 2,
+      "steps": 362,
+      "training_seconds": 9.661783990450203,
+      "views_per_second": 1198.9504227635116,
+      "peak_bytes": 1525953536,
+      "test": {
+        "tp": 945,
+        "fp": 51,
+        "tn": 405,
+        "fn": 103,
+        "accuracy": 0.8976063829787234,
+        "majority": 0.6968085106382979,
+        "precision": 0.9487951807228916,
+        "recall": 0.9017175572519084,
+        "f1": 0.9246575342465754
+      }
+    },
+    {
+      "case": "hotel",
+      "model": "bge-small-zh-v1.5",
+      "seed": 43,
+      "data": {
+        "train": {
+          "records": 5792,
+          "views": 5792,
+          "sha256": "926faf437f273862dd9e684b721c4878af59d56db75edde37ed9338a3b4ac675"
+        },
+        "test": {
+          "records": 1504,
+          "views": 1504,
+          "sha256": "a4de72bd8b9e6afe861a501d9ef6fa8065080508de6882ef5052e86adb17d9f8"
+        }
+      },
+      "epochs": 2,
+      "steps": 362,
+      "training_seconds": 9.598435456864536,
+      "views_per_second": 1206.8633531015143,
+      "peak_bytes": 1524660224,
+      "test": {
+        "tp": 968,
+        "fp": 71,
+        "tn": 385,
+        "fn": 80,
+        "accuracy": 0.8996010638297872,
+        "majority": 0.6968085106382979,
+        "precision": 0.931665062560154,
+        "recall": 0.9236641221374046,
+        "f1": 0.9276473406804024
+      }
+    },
+    {
+      "case": "wnut",
+      "model": "Qwen3-0.6B",
+      "seed": 42,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 590,
+      "training_seconds": 132.914079063572,
+      "views_per_second": 141.65542230477092,
+      "peak_bytes": 23553162240,
+      "test": {
+        "tp": 252,
+        "fp": 109,
+        "tn": 4106,
+        "fn": 132,
+        "accuracy": 0.9475973037616873,
+        "majority": 0.9165035877364645,
+        "precision": 0.6980609418282548,
+        "recall": 0.65625,
+        "f1": 0.676510067114094
+      }
+    },
+    {
+      "case": "wnut",
+      "model": "Qwen3-0.6B",
+      "seed": 43,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 590,
+      "training_seconds": 133.92834783997387,
+      "views_per_second": 140.5826346973002,
+      "peak_bytes": 23491525632,
+      "test": {
+        "tp": 205,
+        "fp": 46,
+        "tn": 4169,
+        "fn": 179,
+        "accuracy": 0.9510763209393346,
+        "majority": 0.9165035877364645,
+        "precision": 0.8167330677290837,
+        "recall": 0.5338541666666666,
+        "f1": 0.6456692913385826
+      }
+    }
+  ]
+}

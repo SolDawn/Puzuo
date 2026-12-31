@@ -9,19 +9,20 @@ from shlex import quote
 from subprocess import list2cmdline
 
 import torch
-from transformers import AutoTokenizer
 
 from .artifacts.deployment import CONFIG_FILE, load_deployment
 from .artifacts.head import load_head
 from .recipe.compatibility import check_scoring_layout
 from .core.catalog import using_components
 from .core.backbones import (
+    local_tokenizer,
     backbone_adapter,
     load_backbone,
     resolve_backbone,
     runtime_device,
     serving_backend,
 )
+from .core.attention import native_visibility
 from .core.contracts import Plan, format_conflicts
 from .core.heads import build_head, head_config, resolve_head
 from .core.pointwise import deployment_views, restore_choices
@@ -55,7 +56,7 @@ class DecisionModel:
         directory = Path(model).expanduser()
         config_path = directory / CONFIG_FILE
         if not config_path.is_file() and (directory / RUN_FILE).is_file():
-            for name in ("export", "export-int8"):
+            for name in ("export", *sorted(p.name for p in directory.glob("export-*"))):
                 merged = directory / name
                 if (merged / CONFIG_FILE).is_file():
                     raise ValueError(
@@ -74,7 +75,12 @@ class DecisionModel:
             raise ValueError("the exported model must have a name")
         self.choice_strategy = spec["deployment"]["choice_strategy"]
         with using_components(self._component_code):
-            self._load(directory, spec, attention_backend)
+            from .core.catalog import plugin
+
+            self.runtime, self.runtime_options = plugin("runtimes", "native")
+            self.runtime.load(
+                self, directory, spec, attention_backend, self.runtime_options
+            )
 
     def _load(self, directory, spec, attention_backend):
         config, profile = resolve_backbone(
@@ -86,9 +92,7 @@ class DecisionModel:
             raise ValueError(
                 "decision configuration does not match the backbone model type"
             )
-        tokenizer = AutoTokenizer.from_pretrained(
-            directory, local_files_only=True, trust_remote_code=False
-        )
+        tokenizer = local_tokenizer(directory)
         self.prompt = DecisionPrompt(tokenizer, spec)
         head_settings = head_config(spec)
         factory, _ = resolve_head(head_settings)
@@ -119,6 +123,17 @@ class DecisionModel:
             ),
             attention=self.prompt.attention,
         ).eval()
+        from .core.catalog import plugins
+
+        self.conditioned = False
+        for _, factory, opts in plugins("tuners"):
+            self.backbone = factory.restore_runtime(
+                self.backbone, directory, opts
+            ).eval()
+            self.conditioned = True
+        from .core.ensemble import attach
+
+        attach(self.backbone, spec, self.device, directory=directory)
         self.scorer = build_head(
             head_settings, config.hidden_size, len(self.prompt.row_of), self.device
         )
@@ -130,9 +145,257 @@ class DecisionModel:
     @torch.inference_mode()
     def predict(self, request, *, choice_strategy=None):
         with using_components(self._component_code):
-            return self._predict(
+            return self.runtime.predict(
+                self,
                 request,
                 self.choice_strategy if choice_strategy is None else choice_strategy,
+                self.runtime_options,
+            )
+
+    @torch.inference_mode()
+    def predict_batch(self, requests, *, max_batch_size=16, max_tokens=8192):
+        """Fuse independent prompts. Joint and pointwise preserve request-specific routing."""
+        if max_batch_size < 1 or max_tokens < 1:
+            raise ValueError("batch and token limits must be positive")
+        with using_components(self._component_code):
+            return self.runtime.batch(
+                self, requests, max_batch_size, max_tokens, self.runtime_options
+            )
+
+    def tag(
+        self,
+        tokens,
+        labels=None,
+        instructions="Assign a label to the specified token.",
+        *,
+        decoding="marginal",
+    ):
+        """Predict ordered tags for pre-tokenized input with a sequence head."""
+        from .data.sequence import sequence_request
+
+        if labels is None and self.prompt.word_tags:
+            labels = {tag: tag for tag in self.prompt.word_tags}
+        if decoding not in ("marginal", "viterbi") or (
+            decoding == "viterbi"
+            and not hasattr(getattr(self.head, "decoder", None), "best_path")
+        ):
+            raise ValueError(
+                "use marginal decoding, or viterbi with a structured decoder"
+            )
+        result = self.predict(sequence_request(tokens, labels, instructions))
+        items = [result["answers"][str(i)] for i in range(len(tokens))]
+        return {
+            "model": self.name,
+            "tokens": tokens,
+            "tags": result["best_path"]
+            if decoding == "viterbi"
+            else [item["tag"] for item in items],
+            "probabilities": [item["probabilities"] for item in items],
+            "usage": result["usage"],
+        }
+
+    @torch.inference_mode()
+    def embed_tower(self, node, texts, *, normalize=True):
+        """Encode one batch of raw texts with just the ancestors of a tower node."""
+        from .core.attention import BackboneBatch
+        from .core.templates import material
+
+        graph = getattr(self.head, "token_graph", None)
+        if graph is None or not isinstance(texts, (list, tuple)) or not texts:
+            raise ValueError(
+                "embed_tower needs a token graph and a nonempty list of texts"
+            )
+        if not all(isinstance(v, str) and v.strip() for v in texts):
+            raise ValueError("each tower input must be nonempty text")
+        with using_components(self._component_code):
+            entry = graph.tower(node)[0][0]
+            media = (
+                [{entry["id"]: value} for value in texts] if "media" in entry else None
+            )
+            tokens = [
+                []
+                if media
+                else self.prompt.tokenizer.encode(
+                    material(text), add_special_tokens=False
+                )
+                for text in texts
+            ]
+            if not media and any(
+                not row or len(row) > self.prompt.max_tokens for row in tokens
+            ):
+                raise ValueError(
+                    "tower input length is outside the configured token budget"
+                )
+            lengths = torch.tensor([len(row) for row in tokens])
+            width = int(lengths.max())
+            ids = torch.tensor(
+                [row + [0] * (width - len(row)) for row in tokens], dtype=torch.long
+            )
+            batch = BackboneBatch(
+                ids,
+                torch.arange(width) < lengths[:, None],
+                lengths,
+                torch.zeros_like(lengths),
+                self.device,
+                self.prompt.attention,
+            )
+            result = graph.encode(
+                self.backbone,
+                batch,
+                lengths[:, None],
+                self.readout,
+                False,
+                target=node,
+                media=media,
+            )
+            if not torch.isfinite(result).all():
+                raise ValueError("model produced nonfinite tower vectors")
+            if normalize:
+                result = torch.nn.functional.normalize(result, dim=-1)
+            return result.tolist()
+
+    @torch.inference_mode()
+    def embed(self, request, *, normalize=True):
+        """Return post-projection features indexed by question and optionally by candidate."""
+        from .core.scoring import read_hidden
+        from .core.structure import FeatureGraph
+
+        with using_components(self._component_code):
+            native, choices = deployment_views(
+                request, self.choice_strategy, self.prompt
+            )
+            result = {}
+            for prompts in self.prompt.render_request(
+                native.get("state"), native["questions"]
+            ):
+                first = next(iter(prompts.values()))
+                positions = None
+                if self.prompt.joint:
+                    positions = torch.tensor(
+                        [[0, p.question_position] for p in prompts.values()]
+                    )
+                elif first.candidate_positions is not None:
+                    positions = torch.tensor([first.candidate_positions])
+                ids = torch.tensor([first.input_ids], device=self.device)
+                vectors = read_hidden(
+                    self.backbone,
+                    ids,
+                    torch.ones_like(ids, dtype=torch.bool),
+                    torch.tensor([ids.size(1)], device=self.device),
+                    torch.tensor([first.prefix_length], device=self.device),
+                    self.device,
+                    attention=self.prompt.attention,
+                    readout=self.readout,
+                    positions=positions,
+                    layers=getattr(self.head, "feature_layers", ()),
+                    network=getattr(self.head, "token_graph", None),
+                    media=[first.media] if first.media else None,
+                    stream_lengths=torch.tensor([first.stream_lengths])
+                    if first.stream_lengths
+                    else None,
+                )
+                if isinstance(self.head, FeatureGraph):
+                    vectors = self.head.features(
+                        vectors, [p.kind for p in prompts.values()]
+                    )
+                if normalize:
+                    vectors = torch.nn.functional.normalize(vectors, dim=-1)
+                if not torch.isfinite(vectors).all():
+                    raise ValueError("model produced nonfinite embeddings")
+                for key, vector in zip(prompts, vectors.tolist(), strict=True):
+                    result[key] = (
+                        dict(zip(prompts[key].keys, vector, strict=True))
+                        if first.candidate_positions is not None
+                        else vector
+                    )
+            for qid, options in choices.items():
+                result[qid] = {key: result.pop(wire) for key, wire in options.items()}
+            return result
+
+    def _predict_batch(self, requests, max_batch_size, max_tokens):
+        if self.prompt.joint or self.choice_strategy != "listwise":
+            return [self.predict(item) for item in requests]
+        with using_components(self._component_code):
+            results = []
+            pending = []
+            width = 0
+            for item in requests:
+                native, _ = deployment_views(item, self.choice_strategy, self.prompt)
+                result = {
+                    "model": self.name,
+                    "answers": {},
+                    "usage": {
+                        "input_tokens": 0,
+                        "answered_questions": len(native["questions"]),
+                    },
+                }
+                results.append(result)
+                for prompts in self.prompt.render_request(
+                    native.get("state"), native["questions"]
+                ):
+                    key, prompt = next(iter(prompts.items()))
+                    length = len(prompt.input_ids) + self.prompt.media_tokens
+                    if pending and (
+                        len(pending) >= max_batch_size
+                        or max(width, length) * (len(pending) + 1) > max_tokens
+                    ):
+                        self._batch(pending)
+                        pending = []
+                        width = 0
+                    result["usage"]["input_tokens"] += length
+                    width = max(width, length)
+                    pending.append((key, prompt, result["answers"]))
+            if pending:
+                self._batch(pending)
+            return results
+
+    def _batch(self, pending):
+        prompts = [p for _, p, _ in pending]
+
+        def tensor(values):
+            return torch.tensor(values, device=self.device, dtype=torch.long)
+
+        def padded(values, pad=0):
+            width = max(map(len, values))
+            return tensor([list(v) + [pad] * (width - len(v)) for v in values])
+
+        ids = padded(
+            [p.input_ids for p in prompts], self.prompt.tokenizer.pad_token_id or 0
+        )
+        lengths = tensor([len(p.input_ids) for p in prompts])
+        mask = (
+            torch.arange(ids.shape[1], device=self.device)[None, :] < lengths[:, None]
+        )
+        candidate = prompts[0].candidate_positions is not None
+        logits = score_options(
+            self.backbone,
+            self.scorer,
+            ids,
+            mask,
+            lengths,
+            tensor([p.prefix_length for p in prompts]),
+            self.device,
+            attention=self.prompt.attention,
+            readout=self.readout,
+            positions=padded([p.candidate_positions for p in prompts])
+            if candidate
+            else None,
+            rows=None if candidate else padded([p.rows for p in prompts]),
+            kinds=[p.kind for p in prompts],
+            media=[p.media for p in prompts] if prompts[0].media else None,
+            stream_lengths=tensor([p.stream_lengths for p in prompts])
+            if prompts[0].stream_lengths
+            else None,
+            counts=torch.tensor([len(p.keys) for p in prompts])
+            if self.scorer.uses_option_counts
+            else None,
+        )
+        for i, (key, prompt, answers) in enumerate(pending):
+            task = self.prompt.view_tasks[prompt.kind]
+            n = len(prompt.keys)
+            scores = logits[i : i + 1, :n] / self.temperatures.get(prompt.kind, 1.0)
+            answers[key] = answer_for(
+                prompt, task.probabilities(scores, tensor([n]))[0].tolist(), task
             )
 
     def _predict(self, request, choice_strategy):
@@ -152,17 +415,23 @@ class DecisionModel:
         supports_cache = getattr(adapter, "supports_joint_prefix_cache", None)
         if (
             self.prompt.joint
+            and not self.prompt.word_tags
             and self.prompt.attention == "causal"
+            and not self.conditioned
+            and native_visibility()
+            and not getattr(self.scorer.module, "feature_layers", ())
             and supports_cache
             and supports_cache(self.backbone.config)
         ):
-            from .core.joint import causal_chunk_states
+            from .core.catalog import plugin
 
-            chunks_with_states = causal_chunk_states(
-                chunks, self.backbone, adapter, self.device
+            strategy, params = plugin("caches", "auto")
+            chunks_with_states = strategy.states(
+                chunks, self.backbone, adapter, self.device, params
             )
         else:
             chunks_with_states = ((chunk, None) for chunk in chunks)
+        best_path = None
         for prompts, hidden in chunks_with_states:
             first = next(iter(prompts.values()))
             positions = rows = None
@@ -202,12 +471,28 @@ class DecisionModel:
                     positions=positions,
                     rows=rows,
                     counts=counts,
+                    kinds=[p.kind for p in prompts.values()],
+                    media=[first.media] if first.media else None,
+                    stream_lengths=torch.tensor([first.stream_lengths])
+                    if first.stream_lengths
+                    else None,
                 )
             else:
                 features = self.readout.read_questions(hidden, positions)
                 logits = option_logits(
-                    self.scorer, features.float(), rows=rows, counts=counts
+                    self.scorer,
+                    features.float(),
+                    rows=rows,
+                    counts=counts,
+                    kinds=[p.kind for p in prompts.values()],
                 )
+            if self.prompt.word_tags:
+                decoder = self.head.decoder
+                if hasattr(decoder, "best_path"):
+                    best_path = [
+                        self.prompt.word_tags[i] for i in decoder.best_path(logits)
+                    ]
+                logits = decoder(logits, (len(prompts),))
             for i, (question_id, prompt) in enumerate(prompts.items()):
                 scores = logits[i : i + 1, : len(prompt.keys)]
                 if question_id not in candidates:
@@ -216,12 +501,14 @@ class DecisionModel:
                 task = self.prompt.view_tasks[prompt.kind]
                 probabilities = task.probabilities(scores, count)[0].tolist()
                 answers[question_id] = answer_for(prompt, probabilities, task)
-            token_count += len(first.input_ids)
+            token_count += len(first.input_ids) + self.prompt.media_tokens
         result = {
             "model": self.name,
             "answers": answers,
             "usage": {"input_tokens": token_count},
         }
+        if best_path is not None:
+            result["best_path"] = best_path
         if choices:
             result = restore_choices(
                 result,
@@ -252,7 +539,12 @@ def main(argv=None, *, prog=None):
             trust_export_code=getattr(args, "trust_export_code", False),
         )
         print(f"Inference on {model.device}", file=sys.stderr)
-        result = model.predict(request)
+        if getattr(args, "sequence", False):
+            result = model.tag(**request)
+        elif getattr(args, "embeddings", False):
+            result = {"model": model.name, "embeddings": model.embed(request)}
+        else:
+            result = model.predict(request)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2))

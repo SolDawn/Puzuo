@@ -1,0 +1,4 @@
+{"state": {"query": "forgot my password", "document": "To reset a password, open account settings."}, "questions": {"relevant": {"type": "matching", "criteria": "The document addresses the query."}}, "targets": {"relevant": true}}
+{"state": {"query": "forgot my password", "document": "Delivery times and pricing"}, "questions": {"relevant": {"type": "matching", "criteria": "The document addresses the query."}}, "targets": {"relevant": false}}
+{"state": {"query": "late shipment", "document": "Tracking a delayed shipment"}, "questions": {"relevant": {"type": "matching", "criteria": "The document addresses the query."}}, "targets": {"relevant": true}}
+{"state": {"query": "order status", "document": "Setting up two factor authentication"}, "questions": {"relevant": {"type": "matching", "criteria": "The document addresses the query."}}, "targets": {"relevant": false}}

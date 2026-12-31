@@ -9,11 +9,12 @@ import sys
 
 from jinja2 import Environment, StrictUndefined
 
+from . import packs as pack_commands
+from . import index as pack_index
 from ..core import catalog
-from ..core.backbones import BUILTINS
-from ..core.readouts import READOUTS
+from ..core.discovery import ALL_GROUPS as GROUPS, available_components
 from ..core.settings import QUESTION_LAYOUTS
-from ..core.tasks import CORE_TASKS
+from .discovery import add_discovery_commands, browse, print_listing
 from ..core.component_manifest import (
     file_state,
     init_components,
@@ -22,11 +23,9 @@ from ..core.component_manifest import (
 )
 
 
-STARTERS = {
-    "head": "heads",
-    "template": "templates",
-    "labels": "labels",
-}
+from ..core.kinds import COMPONENT_GROUPS
+
+STARTERS = COMPONENT_GROUPS
 
 
 def new_component(component_dir, kind, name, *, layout=None):
@@ -50,10 +49,15 @@ def new_component(component_dir, kind, name, *, layout=None):
         cls = "".join(word.capitalize() for word in re.split(r"[-_]+", name))
         class_name = ("" if cls[:1].isalpha() else "Local") + cls + kind.capitalize()
         source = Path(__file__).resolve().parents[1] / "starters" / f"{kind}.py.jinja"
-        env = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
-        content = env.from_string(source.read_text(encoding="utf-8")).render(
-            name=name, class_name=class_name
-        )
+        if not source.is_file():
+            from .conformance import starter
+
+            content = starter(group, name, class_name)
+        else:
+            env = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
+            content = env.from_string(source.read_text(encoding="utf-8")).render(
+                name=name, class_name=class_name
+            )
     else:
         starter_name = "standard"
         if kind == "template":
@@ -162,12 +166,33 @@ def print_update(report):
 def main(argv=None, *, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    pack_commands.add_commands(commands)
+    pack_index.add_commands(commands)
+    docs = commands.add_parser("docs", help="generate a Markdown component reference")
+    docs.add_argument("--lang", choices=("en", "zh"), default="en")
+    docs.add_argument(
+        "--bundled", action="store_true", help="include only shipped components"
+    )
+    packs = commands.add_parser(
+        "packs",
+        help="inspect installed component distributions without loading their code",
+    )
+    packs.add_argument("--json", action="store_true")
+    test = commands.add_parser(
+        "test",
+        help="verify the interface and optionally compare resumed and uninterrupted training",
+    )
+    test.add_argument("kind", choices=STARTERS)
+    test.add_argument("name")
+    test.add_argument("--weights", type=Path)
+    test.add_argument("--recipe", type=Path)
+    test.add_argument("--device", default="cpu")
+    test.add_argument("--json", action="store_true")
     listing = commands.add_parser(
         "list", help="list core choices and project components"
     )
-    listing.add_argument(
-        "--kind", choices=sorted((*catalog.SUFFIXES, "types", "backbones", "readouts"))
-    )
+    listing.add_argument("--kind", choices=GROUPS)
+    add_discovery_commands(commands)
     checking = commands.add_parser(
         "check", help="validate heads, templates and label tables"
     )
@@ -207,6 +232,32 @@ def main(argv=None, *, prog=None):
         )
     args = parser.parse_args(argv)
     try:
+        if args.command in pack_index.COMMANDS:
+            return pack_index.command(args)
+        if args.command in ("pack", "inspect", "install"):
+            return pack_commands.command(args)
+        if args.command == "docs":
+            from .reference import documentation
+
+            print(
+                documentation(
+                    catalog.active_component_dir(), args.lang, bundled=args.bundled
+                ),
+                end="",
+            )
+            return
+        if args.command == "packs":
+            from ..core.registry import Registry
+
+            installed = Registry().packs
+            if args.json:
+                print(json.dumps(installed, indent=2))
+            else:
+                for name, pack in installed.items():
+                    print(name, pack["package"], pack["version"], pack["path"])
+                if not installed:
+                    print("No installed component packs.")
+            return
         component_dir = catalog.project_component_dir()
         if args.command == "init":
             init_components(component_dir, catalog.BUNDLED_COMPONENTS)
@@ -214,6 +265,9 @@ def main(argv=None, *, prog=None):
             return
         if args.command in ("status", "update") and not component_dir.is_dir():
             raise ValueError(f"component directory does not exist: {component_dir}")
+        if args.command in ("show", "compatible"):
+            browse(parser, args, catalog.active_component_dir())
+            return
         if args.command in ("list", "check"):
             component_dir = catalog.active_component_dir()
             print(f"Component directory: {component_dir}", file=sys.stderr)
@@ -223,14 +277,30 @@ def main(argv=None, *, prog=None):
 
 
 def run_command(parser, args, component_dir):
-    if args.command == "new":
+    if args.command == "test":
+        from .conformance import smoke
+
+        result = smoke(
+            STARTERS[args.kind], args.name, args.weights, args.recipe, args.device
+        )
+        print(
+            json.dumps(result, indent=2)
+            if args.json
+            else "  ".join(f"{k} {v}" for k, v in result.items())
+        )
+    elif args.command == "new":
         if not component_dir.exists():
             init_components(component_dir, catalog.BUNDLED_COMPONENTS)
         path, name = new_component(
             component_dir, args.kind, args.name, layout=args.layout
         )
         print(f"Created {path}")
-        print(f"Select it in model.yaml with {args.kind}: {name}")
+        from ..core.kinds import BY_GROUP
+
+        slot = BY_GROUP[STARTERS[args.kind]]
+        field = "tasks" if args.kind == "task" else slot.field
+        example = f"[{name}]" if slot.multiple else name
+        print(f"Select it in model.yaml with {field}: {example}")
         if args.layout == "joint":
             print("Set question_layout: joint in the same recipe.")
     elif args.command == "list":
@@ -278,63 +348,8 @@ def run_command(parser, args, component_dir):
 
 
 def list_available_components(args, component_dir):
-    groups = [group for group in sorted(catalog.SUFFIXES) if args.kind in (None, group)]
-    records = list(catalog.list_components(component_dir, groups))
-    core = []
-    if args.kind in (None, "readouts"):
-        core.extend(
-            {
-                "source": "core",
-                "group": "readouts",
-                "name": name,
-                "interface_version": None,
-                "path": None,
-            }
-            for name in READOUTS
-        )
-    if args.kind in (None, "types"):
-        core.extend(
-            {
-                "source": "core",
-                "group": "types",
-                "name": name,
-                "interface_version": None,
-                "path": None,
-            }
-            for name in CORE_TASKS
-        )
-    if args.kind in (None, "backbones"):
-        core.extend(
-            {
-                "source": "core",
-                "group": "backbones",
-                "name": name,
-                "interface_version": None,
-                "path": None,
-                "attention_modes": list(adapter.attention_modes),
-            }
-            for name, adapter in sorted(BUILTINS.items())
-        )
+    rows = list(available_components(component_dir, args.kind))
     if args.json:
-        print(json.dumps(core + records, ensure_ascii=False, indent=2))
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
     else:
-        if core:
-            print("Framework support")
-            for item in core:
-                modes = ", ".join(item.get("attention_modes", []))
-                print(f"{item['group']:<10} {item['name']:<20} {modes}".rstrip())
-        if not records:
-            return
-        print(f"{'Group':<10} {'Component':<33} {'Interface':<10} Path")
-        for row in records:
-            version = (
-                row["interface_version"]
-                if row["interface_version"] is not None
-                else "-"
-            )
-            name, path = row["name"], row["path"]
-            if "question_layout" in row:
-                name = f"{name} ({row['question_layout']})"
-            if "error" in row:
-                name, path = name or "[invalid]", f"{path} ({row['error']})"
-            print(f"{row['group']:<10} {name:<33} {version!s:<10} {path}")
+        print_listing(rows)

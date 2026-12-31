@@ -1,11 +1,75 @@
-include LICENSE CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md README.zh-CN.md
+include LICENSE CITATION.cff CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md README.md README.zh-CN.md PYPI.md
 include .github/ci-constraints.txt
+include .github/releases/*.md
 recursive-include docs *.md
 include .github/assets/puzuo-logo.svg .github/assets/puzuo-banner.svg
 include .github/assets/puzuo-assembly.svg .github/assets/puzuo-compose.svg .github/assets/puzuo-data.svg .github/assets/puzuo-workflow.svg
 include .github/assets/puzuo-inference.svg .github/assets/puzuo-extension.svg
+include .github/assets/puzuo-routing.svg .github/assets/puzuo-prefix.svg
 include .github/assets/zh-CN/*.svg
-include recipes/example/model.yaml recipes/example/request.json
+include recipes/binary-classification/model.yaml
+include recipes/binary-classification/request.json
+include recipes/binary-classification/train.jsonl
+include recipes/binary-classification/validation.jsonl
+include recipes/candidate-ranking/model.yaml
+include recipes/candidate-ranking/request.json
+include recipes/candidate-ranking/train.jsonl
+include recipes/candidate-ranking/validation.jsonl
+include recipes/example/model.yaml
+include recipes/example/request.json
+include recipes/frozen-backbone/model.yaml
+include recipes/frozen-backbone/request.json
+include recipes/full-finetuning/model.yaml
+include recipes/full-finetuning/request.json
+include recipes/lora/model.yaml
+include recipes/lora/request.json
+include recipes/multi-gpu/model.yaml
+include recipes/multi-gpu/request.json
+include recipes/multi-task/model.yaml
+include recipes/multi-task/request.json
+include recipes/multiple-choice/model.yaml
+include recipes/multiple-choice/request.json
+include recipes/multiple-choice/train.jsonl
+include recipes/multiple-choice/validation.jsonl
+include recipes/ordinal-scoring/model.yaml
+include recipes/ordinal-scoring/request.json
+include recipes/ordinal-scoring/train.jsonl
+include recipes/ordinal-scoring/validation.jsonl
+include recipes/quickstart/model.yaml
+include recipes/quickstart/request.json
+include recipes/README.md
+include recipes/dual-tower/model.yaml recipes/dual-tower/request.json
+include recipes/dual-tower/train.jsonl recipes/dual-tower/validation.jsonl
+include recipes/hybrid/model.yaml recipes/hybrid/request.json
+include recipes/cross-model/model.yaml recipes/cross-model/request.json
+include recipes/assembly/model.yaml recipes/assembly/request.json
+include recipes/mixed-decisions/model.yaml recipes/mixed-decisions/request.json
+include recipes/mixed-decisions/train.jsonl recipes/mixed-decisions/validation.jsonl
+include recipes/sequence/model.yaml recipes/sequence/native.yaml recipes/sequence/request.json
+include recipes/sequence/train.jsonl recipes/sequence/validation.jsonl
+include benchmarks/execution.py benchmarks/results/execution-h100.json
+include benchmarks/networks.py benchmarks/results/networks-h100.json
+include benchmarks/quality.py benchmarks/results/quality-h100.json benchmarks/compare.py benchmarks/run.py benchmarks/README.md benchmarks/results/h100.json benchmarks/results/h100-initial.json
+recursive-include examples/component-pack *.py *.toml *.md *.yaml
+include examples/offline_demo.py
 include data/example/train.jsonl data/example/validation.jsonl
 recursive-include tests *.py
 include components/heads/example_tanh.py
+include experiments/example/experiment.yaml
+include .github/assets/workbench.png .github/assets/zh-CN/workbench.png
+include .github/assets/canvas.png .github/assets/zh-CN/canvas.png
+include benchmarks/results/endurance-h100.json benchmarks/results/tagging-h100.json benchmarks/results/tagging-focal-h100.json benchmarks/results/tagging-balanced-h100.json
+include .github/assets/zh-CN/network.png
+include benchmarks/results/vision-h100.json
+include benchmarks/retrieval.py benchmarks/results/retrieval-h100.json
+include recipes/siamese-retrieval/model.yaml recipes/siamese-retrieval/request.json
+include recipes/cross-encoder/model.yaml recipes/cross-encoder/request.json
+include recipes/textcnn/model.yaml recipes/textcnn/request.json
+include recipes/gqa-encoder/model.yaml recipes/gqa-encoder/request.json
+include recipes/gated-fusion/model.yaml recipes/gated-fusion/request.json
+include recipes/siamese-retrieval/train.jsonl recipes/siamese-retrieval/validation.jsonl
+include recipes/vision-language/model.yaml recipes/vision-language/request.json
+include recipes/image-retrieval/model.yaml recipes/image-retrieval/request.json
+include recipes/vision-fusion/model.yaml recipes/vision-fusion/request.json
+include recipes/vision-language/train.jsonl recipes/vision-language/validation.jsonl
+include examples/exporter/components/exporters/traced.py

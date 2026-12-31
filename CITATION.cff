@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use Puzuo in academic work, please cite it using the metadata below."
+title: "Puzuo: A Framework for Model Assembly and Training"
+abstract: >-
+  Puzuo (铺作) is an open-source framework for model assembly and training.
+  YAML recipes connect pretrained backbones, neural layers and task heads.
+  Component contracts let users check their choices before training.
+  Dual encoders for retrieval, image-text matching models and multi-task
+  decision models share a workflow for training, evaluation and export.
+  Users can compare exported predictions with those of the training checkpoint.
+type: software
+authors:
+  - name: "Puzuo contributors"
+repository-code: "https://github.com/SolDawn/Puzuo"
+url: "https://puzuo.github.io/"
+license: Apache-2.0
+version: "1.0.0"
+keywords:
+  - pytorch
+  - model-assembly
+  - model-training
+  - neural-networks
+  - multi-task-learning
+  - classification
+  - retrieval
+  - image-text
+  - model-export

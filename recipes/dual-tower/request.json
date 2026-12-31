@@ -1,0 +1,12 @@
+{
+  "state": {
+    "query": "update payment method",
+    "document": "Select a new card in billing settings."
+  },
+  "questions": {
+    "relevant": {
+      "type": "matching",
+      "criteria": "The document addresses the query."
+    }
+  }
+}

@@ -151,6 +151,7 @@ class TrainingStorageTests(unittest.TestCase):
             recipe.write_text(
                 json.dumps(
                     {
+                        "output": "runs",
                         "backbone": {"path": "base"},
                         "types": ["choice"],
                         "data": {
@@ -237,14 +238,20 @@ class TrainingStorageTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
-                check=True,
+                env={**os.environ, "PUZUO_CACHE": str(root / "parallel")},
                 timeout=150,
             )
+            self.assertEqual(external.returncode, 0, external.stderr[-6000:])
             expected = json.loads(external.stdout)["metrics"]["choice"]
             self.assertEqual(inline["count"], 5)
-            self.assertEqual(inline.keys(), {"count", "accuracy", "nll", "brier"})
-            for key in inline:
+            self.assertEqual(
+                expected.keys() - inline.keys(),
+                {"confidence_coverage", "by_option_count"},
+            )
+            self.assertLessEqual(inline.keys(), expected.keys())
+            for key in ("accuracy", "nll", "brier", "f1", "ece", "weighted_f1"):
                 self.assertAlmostEqual(inline[key], expected[key], delta=1e-4)
+            self.assertEqual(inline["confusion"], expected["confusion"])
 
     def test_background_checkpoint_requires_compute_to_overlap_write(self):
         from puzuo.training.sharding import checkpoint_can_overlap
@@ -339,6 +346,17 @@ class TrainingStorageTests(unittest.TestCase):
             summary = json.loads(
                 (first / "logs/metrics.jsonl").read_text().splitlines()[-1]
             )
+            events = [
+                json.loads(line)
+                for line in (first / "logs/events.jsonl").read_text().splitlines()
+            ]
+            self.assertEqual(
+                [e["step"] for e in events if e["event"] == "checkpoint_saved"], [1, 2]
+            )
+            self.assertEqual(events[-1]["event"], "run_completed")
+            for event in (e for e in events if e["event"] == "train"):
+                self.assertGreater(event["allocated_bytes"], 0)
+                self.assertGreaterEqual(event["grad_norm"], 0)
             self.assertEqual(len(summary["peak_allocated_bytes_by_rank"]), 2)
             self.assertEqual(
                 summary["peak_allocated_bytes"],
@@ -425,3 +443,153 @@ class TrainingStorageTests(unittest.TestCase):
             info = json.loads(run(["runs", "show", resumed, "--json"]))
             self.assertFalse(info["resumable"])
             self.assertEqual(info["last_training_step"]["step"], 2)
+
+
+class BranchShardingTests(unittest.TestCase):
+    @unittest.skipUnless(torch.cuda.device_count() >= 2, "requires two CUDA ranks")
+    def test_routed_lora_offload_and_native_launch(self):
+        from test_inference import save_tiny_qwen3
+        from puzuo.inference import DecisionModel
+
+        source = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            save_tiny_qwen3(root / "base")
+            recipe = root / "model.yaml"
+            recipe.write_text(
+                json.dumps(
+                    {
+                        "name": "branches",
+                        "backbone": {"path": "base"},
+                        "output": "runs",
+                        "data": {"train": str(source / "data/example/train.jsonl")},
+                        "tuner": {
+                            "name": "lora",
+                            "rank": 4,
+                            "target_modules": ["q_proj", "v_proj"],
+                        },
+                        "features": {"layers": [-1]},
+                        "projector": [{"name": "linear", "output_size": 24}, "rmsnorm"],
+                        "heads": {
+                            "choice": "mlp",
+                            "score": "ordinal",
+                            "noul": "linear",
+                        },
+                        "task_losses": {"choice": "focal"},
+                        "training": {
+                            "batch_size": 1,
+                            "gradient_accumulation": 1,
+                            "save_steps": 1,
+                        },
+                        "distributed": {
+                            "strategy": "fsdp",
+                            "devices": [0, 1],
+                            "cpu_offload": True,
+                        },
+                    }
+                )
+            )
+
+            def cli(*args):
+                result = subprocess.run(
+                    [sys.executable, "-m", "puzuo", *map(str, args)],
+                    env={
+                        **os.environ,
+                        "PUZUO_CACHE": str(root / "cache"),
+                        "OMP_NUM_THREADS": "1",
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+                return Path(result.stdout.strip())
+
+            first = cli("train", recipe, "--max-steps", 1)
+            second = cli("train", "--resume", first, "--gpus", "0,1", "--max-steps", 3)
+            self.assertTrue(
+                (second / "checkpoints/step-00000003/shards/.metadata").is_file()
+            )
+            cli("export", second, "--device", "cpu")
+            request = json.loads((source / "recipes/example/request.json").read_text())
+            output = DecisionModel(second / "export", device="cpu").predict(request)
+            self.assertEqual(set(output["answers"]), set(request["questions"]))
+
+
+class OptionalAccelerationTests(unittest.TestCase):
+    def roundtrip(self, project, *, devices, export_device):
+        from test_inference import save_tiny_qwen3
+        from puzuo.workflow import train, export, load_model
+
+        source = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            save_tiny_qwen3(root / "base")
+            recipe = root / "model.yaml"
+            recipe.write_text(
+                json.dumps(
+                    {
+                        "name": "accelerated",
+                        "backbone": {"path": "base"},
+                        "output": "runs",
+                        "data": {"train": str(source / "data/example/train.jsonl")},
+                        "training": {"gradient_accumulation": 2},
+                        **project,
+                    }
+                )
+            )
+            from unittest.mock import patch
+
+            with patch.dict(os.environ, {"PUZUO_CACHE": str(root / "cache")}):
+                first = train(recipe, gpus=devices, max_steps=1, save_steps=1)
+                resumed = train(resume=first, gpus=devices, max_steps=2, save_steps=1)
+                bundle = export(resumed, device=export_device)
+                request = json.loads(
+                    (source / "recipes/example/request.json").read_text()
+                )
+                answers = load_model(bundle, device="cpu").predict(request)["answers"]
+                self.assertEqual(set(answers), set(request["questions"]))
+
+    @unittest.skipUnless(torch.cuda.device_count() >= 2, "requires two CUDA ranks")
+    def test_deepspeed_zero(self):
+        from importlib.util import find_spec
+
+        if not find_spec("deepspeed"):
+            self.skipTest("install puzuo[deepspeed]")
+        for stage in (1, 2, 3):
+            with self.subTest(stage=stage):
+                self.roundtrip(
+                    {
+                        "distributed": {"strategy": "deepspeed", "zero_stage": stage},
+                        "training": {"gradient_accumulation": 2, "eval_steps": 1},
+                        "data": {
+                            k: str(
+                                Path(__file__).resolve().parents[1]
+                                / "data/example"
+                                / f"{k}.jsonl"
+                            )
+                            for k in ("train", "validation")
+                        },
+                    },
+                    devices=[0, 1],
+                    export_device="cpu",
+                )
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
+    def test_low_bit_resume(self):
+        from importlib.util import find_spec
+
+        if not find_spec("bitsandbytes"):
+            self.skipTest("install puzuo[lowbit]")
+        self.roundtrip(
+            {
+                "tuner": {
+                    "name": "qlora",
+                    "rank": 4,
+                    "target_modules": ["q_proj", "v_proj"],
+                },
+                "optimizer": "adamw8bit",
+            },
+            devices=[0],
+            export_device="cuda:0",
+        )

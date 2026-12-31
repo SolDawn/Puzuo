@@ -3,6 +3,7 @@
 
 class TanhHead:
     interface_version = 1
+    parameters = {"width": {"type": "integer", "minimum": 1, "default": 32}}
 
     def validate(self, options):
         width = options.get("width", 32)

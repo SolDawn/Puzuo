@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 import time
 
 
-GROUPS = ("prepared", "verified-weights", "features")
+GROUPS = ("prepared", "verified-weights", "features", "teachers")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -65,8 +65,12 @@ def entries(directory, group):
     for path in directory.iterdir():
         try:
             info = path.lstat()
-            if group in ("verified-weights", "features"):
-                suffix = ".json" if group == "verified-weights" else ".sqlite3"
+            if group in ("verified-weights", "features", "teachers"):
+                suffix = {
+                    "verified-weights": ".json",
+                    "features": ".sqlite3",
+                    "teachers": ".pt",
+                }[group]
                 if (
                     S_ISREG(info.st_mode)
                     and path.suffix == suffix

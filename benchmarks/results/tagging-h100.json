@@ -1,0 +1,144 @@
+{
+  "device": "NVIDIA H100 80GB HBM3",
+  "packages": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0",
+    "puzuo": "1.0.0"
+  },
+  "package_digest": "b22f418c8a20905c63641f8b111ca52b0a23dea19fc26bccab3776d77d106a20",
+  "trials": [
+    {
+      "case": "wnut-independent",
+      "model": "Qwen3-0.6B",
+      "seed": 42,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 128,
+      "training_seconds": 21.948870080523193,
+      "views_per_second": 857.8118113108444,
+      "peak_bytes": 2568039936,
+      "test": {
+        "tp": 23,
+        "fp": 1,
+        "tn": 4214,
+        "fn": 361,
+        "accuracy": 0.9212872363557295,
+        "majority": 0.9165035877364645,
+        "precision": 0.9583333333333334,
+        "recall": 0.059895833333333336,
+        "f1": 0.11274509803921569
+      }
+    },
+    {
+      "case": "wnut-independent",
+      "model": "Qwen3-0.6B",
+      "seed": 43,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 128,
+      "training_seconds": 22.613946452736855,
+      "views_per_second": 832.5835580866222,
+      "peak_bytes": 2568039936,
+      "test": {
+        "tp": 77,
+        "fp": 24,
+        "tn": 4191,
+        "fn": 307,
+        "accuracy": 0.9280278321374211,
+        "majority": 0.9165035877364645,
+        "precision": 0.7623762376237624,
+        "recall": 0.20052083333333334,
+        "f1": 0.31752577319587627
+      }
+    },
+    {
+      "case": "wnut-crf",
+      "model": "Qwen3-0.6B",
+      "seed": 42,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 128,
+      "training_seconds": 24.14291781000793,
+      "views_per_second": 779.856028511817,
+      "peak_bytes": 2568044544,
+      "test": {
+        "tp": 92,
+        "fp": 30,
+        "tn": 4185,
+        "fn": 292,
+        "accuracy": 0.9299847792998478,
+        "majority": 0.9165035877364645,
+        "precision": 0.7540983606557377,
+        "recall": 0.23958333333333334,
+        "f1": 0.36363636363636365
+      }
+    },
+    {
+      "case": "wnut-crf",
+      "model": "Qwen3-0.6B",
+      "seed": 43,
+      "data": {
+        "train": {
+          "records": 512,
+          "views": 9414,
+          "sha256": "d829653f8c5a17a91e2d066af34ba8c551235e09eb6b2b123f2a3b191520d537"
+        },
+        "test": {
+          "records": 256,
+          "views": 4599,
+          "sha256": "a9e455515a9340ab8d6cebd96a9cf21e0bd3bddb9973d3581ec368323f857eb0"
+        }
+      },
+      "epochs": 2,
+      "steps": 128,
+      "training_seconds": 23.272774091921747,
+      "views_per_second": 809.01399745617,
+      "peak_bytes": 2568044544,
+      "test": {
+        "tp": 50,
+        "fp": 17,
+        "tn": 4198,
+        "fn": 334,
+        "accuracy": 0.923679060665362,
+        "majority": 0.9165035877364645,
+        "precision": 0.746268656716418,
+        "recall": 0.13020833333333334,
+        "f1": 0.22172949002217296
+      }
+    }
+  ]
+}

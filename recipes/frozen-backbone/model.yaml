@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: frozen-backbone
+tuner: frozen
+head:
+  name: mlp
+  hidden_size: 128

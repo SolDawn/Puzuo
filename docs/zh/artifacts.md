@@ -1,18 +1,24 @@
 # 训练产物与部署
 
-[指南](guide.md) · [训练配置](reference.md) · [命令手册](commands.md)
+[文档目录](README.md) · [配方库](../../recipes/README.md) · [组件索引](catalog.md) · [配置](reference.md) · [命令](commands.md) · [English](../en/artifacts.md)
+
+> [训练日志与事件](#训练日志与事件) · [检查点](#检查点) · [合并与部署](#合并与部署) · [版本分片与共享缓存](#版本分片与共享缓存)
 
 `recipes/` 下的配方默认写到与 `recipes/` 同级的 `outputs/<name>/`。放在其他位置的配方，默认写到相对配方目录的 `../outputs/<name>/`。可以在 `model.yaml` 中用 `output` 指定路径。传配方目录和传该目录的 `model.yaml` 会得到同一位置。
 
 ```text
-outputs/order-review/v1/
+outputs/review/v1/
 ├── logs/
 │   ├── train.log
-│   └── metrics.jsonl
+│   ├── metrics.jsonl
+│   └── events.jsonl
+├── reports/                             # 规划或评测报告（按需生成）
+├── annotations.json                     # runs tag
 ├── run.yaml
 ├── components/
 ├── prepared/                            # data.snapshot_prepared: true 时生成
 ├── checkpoints/
+│   ├── best.json                        # training.best_model
 │   └── step-00000500/
 │       ├── adapter_config.json
 │       ├── adapter_model.safetensors
@@ -27,22 +33,34 @@ outputs/order-review/v1/
 
 PiSSA 训练版本还包含 `pissa-initial.safetensors`，其中保存第一次分解得到的 A、B 和各层缩放系数。每个 checkpoint 的 `pissa-initial.sha256` 校验同一份初始因子。评测、续训和合并导出从原始主干和该文件重建剩余权重。checkpoint 中的 adapter 需要配合剩余权重使用。部署请使用铺作合并好的模型。搬迁时复制整个版本目录。续训产生的新版本会带上自己的初始因子。最终 `export/` 可独立部署。`training_summary.pissa_setup_seconds` 单独记录初始化或恢复耗时，`pissa_stage_seconds` 分别记录复制投影、PEFT 初始化、提取与读写因子、重建残差、安装适配器和校验的耗时。残差在权重所在设备上按块用 FP32 重建。评测报告的 `lora_options` 记录配方选择的变体。
 
-版本目录里的 `run.yaml` 是含权重和数据指纹的运行快照。继续训练用 `puzuo train --resume outputs/order-review/v1`，新建实验用原来的模型配方。
+版本目录里的 `run.yaml` 是含权重和数据指纹的运行快照。继续训练用 `puzuo train --resume outputs/review/v1`，新建实验用原来的模型配方。
 
-交互终端用一行显示已完成的优化器步数、总步数、loss、各可训练参数组的学习率、每秒题数和前向 token 数和预计剩余时间。提交到作业系统或重定向 stderr 时，每次记录占一行。多卡训练由 rank 0 汇总输出。
+## 训练日志与事件
+
+训练开始时显示模型组件、训练视图数、实际批大小设置、并行方式和启用的优化。交互终端用两行展示进度和性能，按可用宽度显示各项指标。结束时汇总本次运行的耗时、各题型平均损失、rank 0 使用共享前缀的微批比例和各卡中的最高显存分配峰值。默认只有 rank 0 写入训练日志。
 
 | 文件 | 适合查看的内容 |
 | --- | --- |
 | `logs/train.log` | 从加载训练模型开始的文本日志，包括训练配置摘要、验证结果、检查点路径和自动导出结果 |
+| `reports/planning.json` | 自动规划或按微批量限制恢复时生成。记录后端、批量、词元预算和共享前缀设置。[对照实际指标](training-export.md#检查训练效果) |
 | `logs/metrics.jsonl` | 每行一个带 UTC 时间和全局优化器步数的 JSON 对象，可以跨版本比较或绘制曲线 |
+| `logs/events.jsonl` | 按发生顺序记录运行事件，包含 `metrics.jsonl` 的所有记录。可用 `tail -f` 跟踪 |
+
+两个 JSONL 文件共用 `schema_version`（当前为 1）、`run_id`、`event`、UTC 时间 `time` 和优化器步数 `step`。旧版本可能只有指标文件。用 `puzuo runs show RUN --json` 的 `events_file` 查找事件文件。
+
+- 创建版本后记录 `run_started`（此时尚未恢复步数），完成模型初始化或恢复后记录 `training_started`。
+- `train` 的 `loss_mean` 是本次运行最近 20 个已完成优化器步的平均损失，包括未写入日志的步。`grad_norm` 是裁剪前的梯度范数。`allocated_bytes` 是 rank 0 当前已分配的 CUDA 显存，CPU 上为 `null`。
+- 验证记录 `validation_started` 和 `validation`，保存记录 `checkpoint_started` 和 `checkpoint_saved`。后台保存完成后才记录成功，事件中的步数对应保存的检查点。
+- 自动导出记录 `export_started` 和 `export_completed`。若导出失败，`training_summary.status` 为 `export_failed`，已保存的检查点仍可使用。
+- 成功结束时记录 `run_completed`，捕获异常或键盘中断时记录 `run_failed` 或 `run_interrupted`，包含出错阶段和最近保存的检查点。进程被强制结束时可能没有结束事件。
 
 `event: train` 记录当前优化器步的 loss、各参数组实际使用的学习率（例如 LoRA+ 的 `lora_A`、`lora_B` 以及同时训练的 `head`）、累计题目和前向 token 数。每个版本的第一步、最后一步和 `training.logging_steps` 指定的间隔都会记录。吞吐和 ETA 根据本版本开始执行优化器步以来的耗时估算。续训继承全局步数与累计计数，单独记录本次的速度和耗时。
 
 启用 `training.eval_steps` 后，每次验证额外写一条 `event: validation`，记录实际 choice 策略和每个题型的指标。单独运行 `evaluate --output` 生成的报告仍保存在指定位置。
 
-训练版本在 `components/` 保存当次选用的评分头源码和配套资源。评估、续训与导出读取该快照并验证指纹。运行定义保存模板正文、标签，以及从框架适配代码解析出的主干设置。续训、评估和导出时会与当前适配器核对。
+训练版本保存所选 Python 组件的代码和资源、模板、标签、参数及依赖指纹。续训、评测和导出会校验快照。检查点的 `checksums.json` 用于检查文件完整性。运行 `puzuo runs verify RUN` 可主动验证。
 
-在项目根目录用 `puzuo runs list` 查找运行版本，用 `puzuo runs show outputs/order-review/v1` 查看该版本已保存的检查点、默认导出和评测报告。
+在项目根目录用 `puzuo runs list` 查找运行版本，用 `puzuo runs show outputs/review/v1` 查看该版本已保存的检查点、默认导出和评测报告。
 
 ### 跨版本兼容
 
@@ -65,21 +83,23 @@ training:
 
 每隔指定的优化器步数保存一次。训练成功结束时，最后一步也会保存，正好到保存间隔时只保存一次。新检查点完整写入后，才删除该版本中更早的检查点。默认保留一份，`save_total_limit: 3` 保留最近三份。
 
-`save_steps: null` 只在训练结束时保存可续训的检查点。`save_total_limit: 0` 只在训练结束时保存模型权重，可用于测试与导出。完整续训依赖 `training_state.pt`。
+- 启用选优后，`best_checkpoint` 标记最佳步，`early_stopping` 记录早停。工作台暂停请求会产生 `pause_requested` 和 `run_paused`。最新和最佳检查点都受保护，限额为 1 时可能保留两份。详见[实验与工作台](workbench.md)。
+
+`save_steps: null` 关闭周期性保存。`save_total_limit: 0` 只在训练结束时保存模型权重，可用于测试与导出。完整续训依赖 `training_state.pt`。
 
 ```bash
-puzuo train --resume outputs/order-review/v1 --max-steps 1200
-puzuo evaluate outputs/order-review/v1 --split test
-puzuo export outputs/order-review/v1 --device cpu
+puzuo train --resume outputs/review/v1 --max-steps 1200
+puzuo evaluate outputs/review/v1 --split test
+puzuo export outputs/review/v1 --device cpu
 ```
 
-这些命令接收整个版本目录时会选最新 checkpoint，也可传 `outputs/order-review/v1/checkpoints/step-00000500` 指定某一步。续训会创建新版本。`--max-steps` 包含已经完成的优化器步数。测试默认只输出到终端，可以用 `--output` 保存汇总，用 `--predictions` 保存逐题预测。
+这些命令接收整个版本目录时会选最新 checkpoint，也可传 `outputs/review/v1/checkpoints/step-00000500` 指定某一步。续训会创建新版本。`--max-steps` 包含已经完成的优化器步数。测试默认只输出到终端，可以用 `--output` 保存汇总，用 `--predictions` 保存逐题预测。
 
 ## 合并与部署
 
 `training.export_on_finish: true` 会在训练成功后从最终 checkpoint 合并，写入 `vN/export/`。也可以稍后用 `puzuo export` 手动合并，并用 `--output` 选择目录。合并失败后可以用已保存的 checkpoint 重试。
 
-默认导出目录只有主干权重、分词器、评分头、`prompt.jinja`、`decision_config.json` 和 `integrity.json`。部署时把导出目录整个复制即可。旁边的 `provenance/<导出名>.json` 随训练 run 保留，每个导出分别保存溯源记录，INT8 也一样。导出保留配方的注意力模式、模板和取分位置。推理默认使用 SDPA，显式指定的 `infer --attention-backend` 必须兼容保存的注意力模式。用 Gemma 3 或 Qwen3.5 复合权重训练时，导出保存其中的文本主干。
+默认合并目录包含主干权重、分词器、评分头、`prompt.jinja`、`decision_config.json` 和 `integrity.json`。部署时把导出目录整个复制即可。旁边的 `provenance/<导出名>.json` 随训练 run 保留，每个导出分别保存溯源记录，INT8 也一样。导出保留配方的注意力模式、模板和取分位置。推理默认使用 SDPA，显式指定的 `infer --attention-backend` 必须兼容保存的注意力模式。用 Gemma 3 或 Qwen3.5 复合权重训练时，导出保存其中的文本主干。
 
 将 LoRA 合并到 BF16 主干时，更新后的权重会舍入到 BF16。与合并前的 checkpoint 评测相比，选项概率可能略有变化，得分接近的两个选项可能交换顺序。
 
@@ -91,11 +111,25 @@ puzuo export outputs/order-review/v1 --device cpu
 
 `provenance/<导出名>.json` 保存 checkpoint 身份、训练与组件配置、依赖指纹、校准方法和来源。`integrity.json` 校验分词器、模板、配置、评分头和主干权重。单文件权重校验 `model.safetensors`，分片权重校验索引及其引用的每个分片。实验启动脚本、调度日志和对照评测放在 `experiments/<名称>/`，框架日志放在训练 run 的 `logs/`。
 
-默认导出记录 `head.type` 和 `head.implementation_sha256`。Puzuo 从部署项目的 `components/` 按名称查找评分头，项目没有该目录时使用安装包提供的组件目录，并核对实现指纹。要把当次的评分头源码随模型一起交付，用 `--include-component-code` 导出，自动导出则设置 `training.export_include_component_code: true`。只对信任的模型使用 `infer --trust-export-code`、`evaluate --trust-export-code` 或 `DecisionModel(..., trust_export_code=True)`。其他部署框架需要提供与导出评分头等价的推理实现。
+导出的 `implementations` 保存运行所需的组件指纹、参数、显式来源和依赖。默认使用部署环境中匹配的实现。`--include-component-code` 或 `export.include_component_code: true` 会携带运行时源码。审查代码后才能使用 `--trust-export-code` 或 `DecisionModel(..., trust_export_code=True)` 加载。
 
 ```bash
-puzuo infer --model outputs/order-review/v1/export --request ./request.json --device cpu
+puzuo infer --model outputs/review/v1/export --request ./request.json --device cpu
 ```
+
+### 验收后交付哪些文件
+
+在[快速开始](../../README.zh-CN.md#快速开始)中，`--verify --bundle --sample` 给原生合并目录增加了以下文件。用 `puzuo infer --model` 时仍指向整个 `export/`。
+
+| 相对 `export/` 的路径 | 用途 |
+| --- | --- |
+| `reports/verification.json` | 查看 `passed` 和 `tasks`，按题型核对检查点与导出模型的差异 |
+| `reports/evaluation.json`、`reports/benchmark.json` | 查看评测结果和本次验收耗时，计时包含文件读写 |
+| `model_card.json`、`requirements.txt`、`README.md` | 说明模型、依赖版本和使用方法 |
+| `request.json`、`response.json` | 随包保存的样例。使用自己的数据前请先脱敏 |
+| `manifest.json` | 核对交付文件的 SHA-256 |
+
+验收失败时，目标目录不会发布。先查看终端指出的题型和超限指标，再用同一检查点、同一数据和原精度导出作对照。要保留已有导出，请用 `--output` 指定新目录。[验收阈值和格式限制](training-export.md#导出范围与验收)
 
 ### INT8 导出
 

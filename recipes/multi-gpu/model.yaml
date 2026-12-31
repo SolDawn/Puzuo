@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: multi-gpu
+tuner: lora
+distributed:
+  devices: [0, 1]
+  strategy: ddp
+training:
+  gradient_accumulation: 2

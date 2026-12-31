@@ -1,0 +1,10 @@
+extends: ../../recipes/example/model.yaml
+name: metric-demo
+output: ../../outputs/metric-demo
+sources:
+  metrics/accepted_mass: lab==1.0.0
+metrics:
+  - name: accepted_mass
+    ceiling: 1
+training:
+  eval_steps: 1

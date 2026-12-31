@@ -20,7 +20,7 @@ from ..core.tasks import (
 from ..recipe.configuration import DATA_SPLITS
 from ..recipe.model_directory import load_model
 from ..runs.reports import check_destinations, staged_reports
-from .records import load_record_json, validate_record
+from .records import validate_record
 
 
 def canonical(value):
@@ -78,61 +78,59 @@ class Issues:
         return {"count": self.count, "examples": self.examples}
 
 
-def inspect_split(path, spec, tasks, limits):
+def inspect_split(path, spec, tasks, limits, reader=None):
     materials, questions_seen, records_seen = {}, {}, {}
     labels, positions, widths = (defaultdict(Counter) for _ in range(3))
     kinds, stages, lengths = Counter(), Counter(), Counter()
     duplicates, repeats, conflicts = Issues(), Issues(), Issues()
     records = 0
-    with path.open(encoding="utf-8") as stream:
-        for line, text in enumerate(stream, 1):
-            if not text.strip():
-                continue
-            try:
-                raw = load_record_json(text)
-                validate_record(raw, tasks=tasks, spec=spec, limits=limits)
-                records += 1
-                state = raw["state"]
-                material = (
-                    " ".join(state.split()).casefold()
-                    if isinstance(state, str)
-                    else state
-                )
-                material_key = fingerprint(material)
-                if material not in (None, "", [], {}):
-                    materials.setdefault(material_key, line)
-                lengths[
-                    len(state) if isinstance(state, str) else len(canonical(state))
-                ] += 1
-                if (stage := raw.get("stage")) is not None:
-                    stages[stage] += 1
-                first = records_seen.setdefault(fingerprint(raw), line)
-                if first != line:
-                    duplicates.add(first, line)
-                for question_id, question in raw["questions"].items():
-                    kind = question["type"]
-                    task = resolve_task(kind) if tasks is None else tasks[kind]
-                    keys, _ = question_options(
-                        task, kind, question.get("criteria"), spec
-                    )
-                    target = encode_target(task, keys, raw["targets"][question_id])
-                    indices = target if isinstance(target, list) else [target]
+    from .sources import processed_records
+
+    for line, raw in processed_records(path, reader):
+        try:
+            validate_record(raw, tasks=tasks, spec=spec, limits=limits)
+            records += 1
+            state = raw["state"]
+            material = (
+                " ".join(state.split()).casefold() if isinstance(state, str) else state
+            )
+            material_key = fingerprint(material)
+            if material not in (None, "", [], {}):
+                materials.setdefault(material_key, line)
+            lengths[
+                len(state) if isinstance(state, str) else len(canonical(state))
+            ] += 1
+            if (stage := raw.get("stage")) is not None:
+                stages[stage] += 1
+            first = records_seen.setdefault(fingerprint(raw), line)
+            if first != line:
+                duplicates.add(first, line)
+            for question_id, question in raw["questions"].items():
+                kind = question["type"]
+                task = resolve_task(kind) if tasks is None else tasks[kind]
+                keys, _ = question_options(task, kind, question.get("criteria"), spec)
+                target = encode_target(task, keys, raw["targets"][question_id])
+                indices = target if isinstance(target, list) else [target]
+                if isinstance(target, float):
+                    accepted = (str(target),)
+                    indices = []
+                else:
                     accepted = tuple(sorted(keys[index] for index in indices))
-                    kinds[kind] += 1
-                    widths[kind][len(keys)] += 1
-                    labels[kind].update(accepted)
-                    positions[kind].update(index + 1 for index in indices)
-                    point = {"line": line, "question_id": question_id}
-                    key = fingerprint([material_key.hex(), question])
-                    previous, previous_labels = questions_seen.setdefault(
-                        key, (point, accepted)
-                    )
-                    if previous != point:
-                        repeats.add(previous, point)
-                        if previous_labels != accepted:
-                            conflicts.add(previous, point)
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError(f"{path}:{line}: {exc}") from exc
+                kinds[kind] += 1
+                widths[kind][len(keys)] += 1
+                labels[kind].update(accepted)
+                positions[kind].update(index + 1 for index in indices)
+                point = {"line": line, "question_id": question_id}
+                key = fingerprint([material_key.hex(), question])
+                previous, previous_labels = questions_seen.setdefault(
+                    key, (point, accepted)
+                )
+                if previous != point:
+                    repeats.add(previous, point)
+                    if previous_labels != accepted:
+                        conflicts.add(previous, point)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"{path}:{line}: {exc}") from exc
     if not records:
         raise ValueError(f"{path}: expected at least one labeled record")
     summary = {
@@ -177,7 +175,13 @@ def inspect_data(paths, *, experiment=None):
 def inspect_selected(paths, experiment):
     spec, tasks, limits = inspect_tasks(experiment)
     splits = {
-        name: inspect_split(path, spec, tasks, limits)
+        name: inspect_split(
+            path,
+            spec,
+            tasks,
+            limits,
+            experiment.data.get("readers", {}).get(name) if experiment else None,
+        )
         for name, path in paths.items()
         if path is not None
     }

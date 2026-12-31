@@ -11,14 +11,13 @@ from unittest.mock import patch
 from puzuo.check import preview
 from puzuo.core.catalog import (
     BUNDLED_COMPONENTS,
-    SUFFIXES,
     component_file,
     instantiate,
     component_files,
     python_code,
 )
 from puzuo.core.component_manifest import DEFAULT_COMPONENT_FILES
-from puzuo.core.tasks import CORE_TASKS, read_task_labels
+from puzuo.core.tasks import CORE_TASKS, DEFAULT_TASKS, read_task_labels
 from puzuo.data.records import jsonl_lines, load_record_json
 from puzuo.recipe.model_directory import load_model
 
@@ -70,6 +69,44 @@ def candidate_model(**overrides):
 
 CASES = (
     Case(
+        "norm-weighted",
+        model={
+            "tuner": "norm",
+            "loss": [
+                {"name": "focal", "gamma": 1.5},
+                {"name": "ordinal", "weight": 0.3},
+            ],
+            "backend": "sdpa",
+        },
+        smoke=True,
+    ),
+    Case(
+        "serial-sharded",
+        model={
+            "tuner": "frozen",
+            "export": {
+                "runtime": "serial",
+                "format": {"name": "sharded", "max_shard_bytes": 4096},
+                "quantization": "bf16",
+            },
+        },
+        smoke=True,
+    ),
+    Case(
+        "joint-no-cache",
+        model={"question_layout": "joint", "export": {"cache": "disabled"}},
+        smoke=True,
+    ),
+    Case(
+        "packed-consistency",
+        model={
+            "packing": "shared-prefix",
+            "loss": ["nll", {"name": "consistency", "weight": 0.1}],
+        },
+        data={"choice_pair_fraction": 1.0},
+        smoke=True,
+    ),
+    Case(
         "qwen2-prefix-packed",
         "qwen2",
         {"backbone": {"attention": "prefix"}},
@@ -97,14 +134,36 @@ CASES = (
     ),
     *(
         Case(f"{family}-{layout}", family, {"question_layout": layout}, smoke=True)
-        for family in ("mistral", "phi3", "gemma3_text", "qwen3_moe", "bert")
+        for family in (
+            "mistral",
+            "phi3",
+            "gemma3_text",
+            "qwen3_moe",
+            "bert",
+            "electra",
+            "distilbert",
+            "roberta",
+            "xlm-roberta",
+        )
         for layout in ("independent", "joint")
     ),
-    Case(
-        "bert-causal",
-        "bert",
-        {"backbone": {"attention": "causal"}},
-        conflicts=("backbone.attention",),
+    *(
+        Case(
+            f"{family}-causal",
+            family,
+            {"backbone": {"attention": "causal"}},
+            smoke=True,
+        )
+        for family in ("qwen2_moe", "qwen3_next", "qwen3_5_moe_text")
+    ),
+    *(
+        Case(
+            f"{family}-causal",
+            family,
+            {"backbone": {"attention": "causal"}},
+            conflicts=("backbone.attention",),
+        )
+        for family in ("bert", "electra", "distilbert")
     ),
     Case(
         "bert-token-init",
@@ -296,7 +355,7 @@ def bundled_component_cases():
         "heads": "head",
         "labels": "labels",
     }
-    for group in sorted(SUFFIXES):
+    for group in sorted(singular):
         field = singular[group]
         for file in component_files(BUNDLED_COMPONENTS, group):
             if (
@@ -335,6 +394,34 @@ def bundled_component_cases():
                 yield Case(f"components-{field}-{name}", model=model, smoke=smoke)
 
 
+MOE_OPTIONS = dict(
+    num_key_value_heads=2,
+    num_experts=2,
+    num_experts_per_tok=1,
+    moe_intermediate_size=16,
+    shared_expert_intermediate_size=16,
+)
+DELTA_OPTIONS = dict(
+    **MOE_OPTIONS,
+    num_hidden_layers=2,
+    layer_types=["linear_attention", "full_attention"],
+    linear_num_key_heads=2,
+    linear_num_value_heads=4,
+    linear_key_head_dim=8,
+    linear_value_head_dim=8,
+    head_dim=8,
+)
+EXTRA_FAMILIES = {
+    "qwen2_moe": MOE_OPTIONS,
+    "qwen3_next": DELTA_OPTIONS,
+    "qwen3_5_moe_text": DELTA_OPTIONS,
+    "distilbert": {"hidden_dim": 64},
+    "electra": {"embedding_size": 16},
+    "roberta": {},
+    "xlm-roberta": {},
+}
+
+
 def make_new_backbone_fixtures(directory, tokenizer):
     """Exercise the new decoder types and the encoder with small offline models."""
     import torch
@@ -365,12 +452,13 @@ def make_new_backbone_fixtures(directory, tokenizer):
             moe_intermediate_size=32,
         ),
         "bert": {},
+        **EXTRA_FAMILIES,
     }
     for name, extra in families.items():
         base = directory / name
         base.mkdir()
         text_tokenizer = tokenizer
-        if name == "bert":
+        if name in ("bert", "electra", "distilbert"):
             vocab = {
                 word: idx
                 for idx, word in enumerate(
@@ -485,7 +573,7 @@ def write_recipe(directory, case):
         (project / "plain.jinja").write_text(
             "{# puzuo\nname: plain\n-#}{{ input.material }}", encoding="utf-8"
         )
-    types = case.model.get("types", list(CORE_TASKS))
+    types = case.model.get("types", list(DEFAULT_TASKS))
     questions = {
         "flag": {
             "type": "noul",
@@ -511,6 +599,7 @@ def write_recipe(directory, case):
     (work / "model.yaml").write_text(
         json.dumps(
             {
+                **case.model,
                 **component_settings,
                 **(
                     {"prompt": {"material_separator": None}}
@@ -581,7 +670,6 @@ def case_result(name, recipe, expected=(), *, smoke=False):
         "case": name,
         "expected_conflicts": expected,
         "conflicts": report["conflicts"],
-        "alternatives": report["alternatives"],
         "passed": actual == expected and (bool(expected) or report["ok"]),
     }
     if smoke and result["passed"]:

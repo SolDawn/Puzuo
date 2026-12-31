@@ -1,9 +1,8 @@
 # 配置参考
 
-[README](../../README.zh-CN.md) · [上手指南](guide.md) · [命令说明书](commands.md) · [组件与扩展](components.md) · [产物与部署](artifacts.md)
+[文档目录](README.md) · [配方库](../../recipes/README.md) · [组件索引](catalog.md) · [命令](commands.md) · [English](../en/reference.md)
 
-`model.yaml` 的每个字段、每个默认值、每种组件的可配选项。
-
+先按任务选择布局、读出和评分头，再确定训练与导出设置。下表列出常用字段，组件参数以[内置组件索引](catalog.md)为准。
 
 示例配方首行的 YAML language server 注释用于编辑器补全和校验。复制配方后，按新目录更新指向[模型配方 Schema](../../puzuo/schemas/model.schema.json) 的相对路径。
 
@@ -27,7 +26,7 @@
 
 ## 顶层字段
 
-配方支持下表中的字段，遇到未知键会报错。
+`extends` 可复用其他配方。每个相对路径以声明它的文件为起点。未知键会报错。
 
 | 字段 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -39,6 +38,14 @@
 | `template` | 否 | 随布局选择 | 提示词模板 |
 | `readout` | 否 | 按布局选择 | 独立时为 `question-mean`，联合时为 `question-anchor` |
 | `head` | 否 | `linear` | 评分头 |
+| `network` | 否 | 无 | [多输入分支、跨模型交互和混合网络](networks.md) |
+| `features` | 否 | 最后一层 | 选择层、辅助主干和融合方法 |
+| `projector` | 否 | 无 | 按顺序变换特征，可[跳接和共享权重](training-export.md#跳接共享和条件分支) |
+| `heads`、`task_losses` | 否 | 共享头和全局损失 | 按题型设置评分头与目标，见[多任务配方](../../recipes/assembly/model.yaml) |
+| `decoder` | 否 | 无 | [序列标注](assembly.md#每句只编码一次)中的解码方式 |
+| `tuner`、`optimizer`、`scheduler` | 否 | 按训练配置 | [微调、优化器和调度](assembly.md#微调优化器和调度) |
+| `distributed` | 否 | 按启动方式 | [多卡设备与并行策略](assembly.md#多卡与故障恢复) |
+| `export` | 否 | 手动合并 | [自动导出、格式、验收和打包](training-export.md#导出范围与验收) |
 | `data` | **是** | — | 至少要有 `data.train` |
 | `training` | 否 | 见下表 | 训练参数 |
 | `output` | 否 | `recipes/` 下的配方写到 `outputs/<name>` | 训练产物目录。[路径规则](artifacts.md) |
@@ -46,10 +53,10 @@
 
 YAML 里**重复键会报错**（包括展开 merge 之前的显式键）。
 
-下面是 `recipes/order-review/model.yaml` 中的一份自定义配方，数据和组件目录由项目提供。想直接用仓库数据跑通流程，可以从[快速开始](../../README.zh-CN.md#快速开始)入手。
+下面是 `recipes/review/model.yaml` 中的一份自定义配方，数据和组件目录由项目提供。想直接用仓库数据跑通流程，可以从[快速开始](../../README.zh-CN.md#快速开始)入手。
 
 ```yaml
-name: order-review
+name: review
 
 backbone:
   path: ../../weights/Qwen3-0.6B
@@ -80,8 +87,8 @@ training:
   batch_size: 4
   gradient_accumulation: 4
   lora_rank: 16
-  lora_lr: 5.0e-5
-  head_lr: 1.0e-4
+  lora_lr: 5e-5
+  head_lr: 1e-4
   eval_steps: 50
   save_steps: 100
   choice_consistency_weight: 0.1
@@ -120,7 +127,9 @@ data:
 
 ## 组件引用写法
 
-`readout` 直接填写核心读出名称。`template`、`head` 和 `labels` 按公开名选择。项目有根目录 `components/` 时，这三个类别统一从该目录加载。`head` 也接受带 `name` 和 `options` 的映射。[组件查找规则](components.md#项目根目录)
+![每条分支是一份独立配方。Qwen3 搭配 score、independent、question-last、mlp 得到等级评分模型；搭配 choice、independent、candidate-last、candidate-linear 得到候选选择模型。两份配方都使用 standard 答案代号。](../../.github/assets/zh-CN/puzuo-assembly.svg)
+
+所有组件按公开名选择。项目目录可以仅包含新增组件。`head` 还接受带 `name` 和参数的映射。参阅[配置与接口](platform.md)。
 
 训练视图由 `data.choice_strategy` 选择。验证、评估、校准和导出推理共用 `deployment.choice_strategy`。训练使用 `pointwise` 时默认继承该值，使用 `listwise` 或 `both` 时默认部署为 `listwise`。可显式设为 `deployment: {choice_strategy: pointwise}`。指标和逐题预测按原始问题 ID 汇总，每道选择题计一次。
 
@@ -132,7 +141,7 @@ head:
     hidden_size: 128
 ```
 
-一份模型配方共享一套模板、readout、head 和 attention。需要分别对 choice 逐候选取分、对 score 整题取分时，使用两份配方。两份配方可以指向同一份主干权重。
+同一配方共用模板、读出和注意力模式。`head` 为所有题型提供共享评分头。使用整题读出和 `listwise` 策略时，可以用 `heads` 为每个启用的题型分别指定评分头。上图的逐候选读出和整题读出需要两份配方，可以共用主干权重。
 
 ---
 
@@ -151,7 +160,7 @@ backbone:
 
 ### 支持的权重
 
-用 `puzuo components list` 查看已安装版本支持的题型、权重的 `model_type` 和对应的 attention 模式。铺作从权重目录的 `config.json` 读取 `model_type`。每个已适配系列的 LoRA 目标层与 attention 实现由框架维护。配方只接受 `backbone.path` 和 `backbone.attention`。
+从 `backbone.path` 下的 `config.json` 读取 `model_type` 查找适配器。`backbone.adapter` 可显式指定。通过 `backbone.attention` 设置可见性模式，顶层 `attention` 选择掩码组件。
 
 | 权重的 `model_type` | 系列 | attention 模式 |
 | --- | --- | --- |
@@ -163,6 +172,12 @@ backbone:
 | `mistral` | Mistral | causal、prefix、blocks、bidirectional |
 | `phi3` | Phi-3 / Phi-4 文本模型 | causal、prefix、blocks、bidirectional |
 | `gemma3_text`、`gemma3` | Gemma 3 文本部分 | causal、prefix、blocks、bidirectional |
+| `qwen2_moe`、`qwen3_next` | Qwen2 MoE、Qwen3-Next | causal |
+| `qwen3_5_moe`、`qwen3_5_moe_text` | Qwen3.5 MoE 文本部分 | causal |
+| `roberta`、`xlm-roberta` | RoBERTa、XLM-R 编码器 | prefix、blocks、bidirectional |
+| `token_table` | [冻结词嵌入表](networks.md)，仅供 embedding 输入 | causal 占位，跳过编码器 |
+| `distilbert` | DistilBERT 编码器 | prefix、blocks、bidirectional |
+| `electra` | ELECTRA 编码器 | prefix、blocks、bidirectional |
 | `bert` | BERT 编码器 | prefix、blocks、bidirectional |
 
 Qwen3.5 的 LoRA 目标层额外包含 `in_proj_qkv`、`in_proj_z`、`in_proj_a`、`in_proj_b`、`out_proj`。Qwen3 MoE 的路由专家由融合张量实现，LoRA 作用于注意力投影层。BERT 可沿用默认 `question-mean` 做分类和评分，或设 `question_layout: joint` 逐题读出。提示词上限取权重的位置编码上限与 `data.max_prompt_tokens` 的较小值。候选末端读出和基于语言模型输出嵌入的头初始化适用于支持这些功能的解码器。
@@ -181,7 +196,7 @@ labels: standard
 
 这个模型只接受布尔判断和有序评分。另一份配方可以复用 `independent` 模板并选择不同的题型。使用 `candidate-last` 时可省略 `types`。
 
-`labels` 默认为 `standard`。代号表需要覆盖配方启用的每种题型，各列表长度决定该题型的选项上限。`noul` 需要两个代号。[核心题型实现](../../puzuo/core/tasks.py)
+`labels` 默认为 `standard`。代号表需要覆盖配方启用的每种题型，各列表长度决定该题型的选项上限。`noul` 需要两个代号。[核心题型实现](../../components/tasks/categorical.py)
 
 ---
 
@@ -199,6 +214,8 @@ template: independent
 
 ## readout · 读出
 
+![四种读出位置。独立布局可以平均有效 token、读取整段末尾锚点，或逐选项读取末端；联合布局为每道题读取一个锚点。](../../.github/assets/zh-CN/puzuo-compose.svg)
+
 ```yaml
 readout: question-mean
 ```
@@ -208,6 +225,9 @@ readout: question-mean
 | `question-last` | 整段提示词的最后一个 token | 是 | 整题打分，需在模板声明 `score_anchor` |
 | `question-anchor` | 组内每题的锚点向量 | 否 | 联合布局，每个题目 ID 对应一个由模板声明的 `score_anchor` |
 | `question-mean` | 提示词有效 token 的平均表示 | 是 | 整题打分 |
+| `question-max` | 对有效词元逐维取最大值 | 否 | 整题打分 |
+| `weighted-mean` | 按有效位置递增的权重求均值 | 否 | 整题打分 |
+| `attention-pooling` | 用最后一个有效词元查询所有有效位置 | 否 | 整题打分 |
 | `candidate-last` | 每个候选末尾的 token | 否 | 逐候选打分 |
 
 
@@ -242,7 +262,7 @@ head:
 | `candidate-set` | `hidden_size: 256`、`dropout: 0.0` | `candidate-last` | 结合当前候选向量和本题所有有效候选的平均表示打分 |
 | `cosine` | 无 | 整题读出 | 计算题目向量与各答案代号向量的余弦相似度，分数缩放系数从 10 开始学习，范围为 1 到 100 |
 | `gated-mixture` | `experts: 4`（整数，至少 2） | 整题读出 | 根据题目学习各专家的权重，加权合并专家分数 |
-| `ordinal` | 无 | 整题读出，`types: [score]` | 逐级预测已达到当前等级时继续升到下一等级的概率 |
+| `ordinal` | 无 | 整题读出，限 `score` 分支或纯等级配方 | 逐级预测已达到当前等级时继续升到下一等级的概率 |
 
 整题头可以搭配 `question-mean`、`question-last` 和联合布局的 `question-anchor`。`ordinal` 要求每题按从低到高的顺序填写等级。K 个等级使用前 K−1 个条件阈值，剩余概率归入本题最高等级。头输出各等级的对数概率，沿用分类损失与温度校准。`gated-mixture` 用最终答案标签共同训练所有专家。
 
@@ -270,11 +290,13 @@ head:
 
 设置 `training.trainable: backbone` 可以固定评分头。训练评分头时，`training.head_lr` 控制其学习率。
 
+学习率用不加引号的科学计数法，例如 `head_lr: 1e-4`。Puzuo 也接受等值的小数 `0.0001`。使用 PyYAML 的 `safe_load` 等外部工具时，可写成 `1.0e-4`，避免被读成字符串。
+
 ---
 
 ## data · 数据
 
-下面的路径以 `recipes/order-review/model.yaml` 所在目录为基准。
+下面的路径以 `recipes/review/model.yaml` 所在目录为基准。
 
 ```yaml
 data:
@@ -324,15 +346,15 @@ training:
   trainable: backbone
   backbone_tuning: lora
   lora_init: pissa_niter_4
-  lora_lr: 5.0e-5
+  lora_lr: 5e-5
   lora_plus_lr_ratio: 8
 ```
 
-全参训练使用 FP32 权重、梯度和 AdamW 的两份动量，每个待更新参数约占 16 字节。通过 `torchrun` 启动多卡全参训练时，默认使用 PyTorch FSDP2，由各卡分担这些张量。LoRA 和只训评分头使用 DDP。可显式设置 `training.parallelism: ddp` 让各卡保留完整副本。单卡使用普通训练。加载全参权重前，框架会比较常驻状态的显存下限与各卡最小可用显存。激活、分片聚合和优化器临时张量还需要额外空间。FSDP 先在 CPU 加载主干，每个训练进程也需要足够的主机内存。
+全参训练使用 FP32 权重、梯度和 AdamW 的两份动量，每个待更新参数约占 16 字节。通过 `torchrun` 启动多卡全参训练时，默认使用 PyTorch FSDP2，由各卡分担这些张量。LoRA 和只训评分头默认使用 DDP。可显式设置 `training.parallelism: ddp` 让各卡保留完整副本。单卡使用普通训练。加载全参权重前，框架会比较常驻状态的显存下限与各卡最小可用显存。激活、分片聚合和优化器临时张量还需要额外空间。FSDP 先在 CPU 加载主干，每个训练进程也需要足够的主机内存。
 
-FSDP 按主干声明的 Transformer 层边界分组。对按样本选择的重排视图和打包的混合循环层，框架在整个决策模型的前向阶段聚合参数，这些组合可能需要更多临时显存。续训使用原进程数，以恢复组批顺序和每个进程的随机状态。
+FSDP 按主干声明的 Transformer 层边界分组。对按样本选择的重排视图和打包的混合循环层，框架在整个模型的前向阶段聚合参数，这些组合可能需要更多临时显存。续训使用原进程数，以恢复组批顺序和每个进程的随机状态。
 
-PiSSA 通过 PEFT 的公开接口初始化和读写适配器。每个训练版本保存一份初始 A/B 因子和缩放系数。续训、评测和导出时，Puzuo 校验 SHA-256，用这些因子重建主干残差。支持的 PEFT 范围为 `>=0.20.0,<0.23`，CI 分别覆盖支持范围两端的版本。
+PiSSA 通过 PEFT 的公开接口初始化和读写适配器。每个训练版本保存一份初始 A/B 因子和缩放系数。续训、评测和导出时，Puzuo 校验 SHA-256，用这些因子重建主干残差。支持的 PEFT 范围为 `>=0.21.0,<0.23`，CI 分别覆盖支持范围两端的版本。
 
 `trainable: head` 以 `backbone.path` 的主干为起点。要使用已经训练过的主干，把这个路径指向上一版的 `export/`。首次训练在共享缓存中写入按题索引的 FP32 读出向量，此后换 Head、学习率或轮数可以直接读取。主干权重、输入数据、分词器、模板、读出实现、注意力后端、设备类型或执行精度变化会重新提取。缓存清理后可用准备好的分片和原主干重建。缓存中的分片被清理后，可以用原始 JSONL 重建。
 
@@ -362,10 +384,15 @@ CUDA 上训练主干时，选了预设且省略 `batch_size`，框架会根据�
 | `lora_lr` | `5e-5` | LoRA 学习率 |
 | `head_lr` | `1e-4` | 评分头学习率 |
 | `trainable` | `all` | 更新主干和 Head，或选 `backbone`、`head` 只更新其中一部分 |
-| `backbone_tuning` | `lora` | 主干使用 LoRA 或 `full` 全参训练。只训 Head 时请省略 |
-| `parallelism` | `auto` | 多卡全参默认用 `fsdp`，其他多卡训练用 `ddp`。显式选择 `fsdp` 需要全参训练且至少两个 GPU 进程 |
+| `backbone_tuning` | `lora` | 建议在顶层 `tuner` 选择微调策略和参数，见[微调指南](assembly.md) |
+| `parallelism` | `auto` | 多卡全参优先用 `fsdp`，其他多卡训练默认 `ddp`。可在 `distributed.strategy` 显式选择 `ddp`、`fsdp` 或 `deepspeed`。FSDP2 支持全参和兼容的 LoRA，需要至少两个 GPU 进程 |
 | `backbone_lr` | `1e-5` | 全参训练主干的学习率 |
-| `optimize_for` | 省略 | 可选 `memory`、`balanced`、`speed` |
+| `optimize_for` | 省略 | `memory`、`balanced`、`speed`、`stable` 或 `quality` |
+| `strategy` | 省略 | `auto` 开启[自动规划](training-export.md#如何选择训练配置)。多卡并行使用 `distributed.strategy` |
+| `objective` | 沿用 `optimize_for`，否则 `balanced` | 需要 `strategy: auto`。与 `optimize_for` 同时设置时必须一致 |
+| `memory_utilization` | 自动规划时 `0.90` | 估算预算，范围 0.01 到 1，实际峰值可超出预算 |
+| `plan_trials`、`plan_steps` | 不试跑，每次试跑 3 步 | 自动规划下可指定 1 到 6 次试跑，限新建单设备训练 |
+| `parameter_groups`、`multi_task` | 无分组，`static` | [分层学习率、任务梯度和诊断](training-export.md#分组件优化和诊断) |
 | `gradient_checkpointing` | `true` | 梯度检查点，省显存 |
 | `attention_backend` | `sdpa` | Transformers attention 实现 |
 | `task_weights` | 省略 | 按原始题型设置训练损失的正数倍率。没写的题型用 `1` |
@@ -379,8 +406,10 @@ CUDA 上训练主干时，选了预设且省略 `batch_size`，框架会根据�
 | `weight_decay` | `0.01` | 权重衰减 |
 | `max_grad_norm` | `1.0` | 梯度裁剪 |
 | `logging_steps` | `1` | 每隔多少优化器步写入文本和 JSONL 训练记录，每个版本的首步和末步也会记录 |
+| `best_model` | 关闭 | 配置 `metric`、`mode` 和题型 `weights`。需要验证集，见[选优示例](workbench.md) |
+| `early_stopping` | 关闭 | `patience` 指等待的验证次数，`min_delta` 默认 0。启用后自动选优 |
 | `save_total_limit` | `1` | 保留可续训检查点的数量。`0` 只保存最终权重 |
-| `save_steps` | `500` | 每 N 个优化器步保存。`null` 只在训练结束时保存 |
+| `save_steps` | `500` | 每 N 个优化器步保存。`null` 关闭周期保存，仍保存最终与选优检查点 |
 | `export_on_finish` | `false` | 训练结束后自动合并最终检查点，写入 `vN/export/` |
 | `eval_steps` | `null` | 每 N 步验证一次，需要 `data.validation` |
 | `eval_batch_size` | `1` | 验证批大小 |

@@ -4,19 +4,21 @@ from dataclasses import dataclass
 import json
 
 from ..core.backbones import (
+    local_tokenizer,
     backbone_adapter,
     resolve_backbone,
     resolve_backbone_profile,
     validate_attention_backend,
 )
 from ..core.catalog import component_manifest, using_components
-from ..core.contracts import Conflict, DiagnosticError, Plan, format_conflicts
+from ..core.contracts import AssemblyError, Conflict, DiagnosticError, Plan
 from ..core.extensions import (
     COMPONENT_GROUPS,
     INTERFACE_VERSIONS,
     validate_component_versions,
 )
 from ..core.heads import build_head, head_config, head_output_rows, resolve_head
+from ..core.tasks import BINARY_VIEW, pointwise_labels, resolve_tasks
 from ..core.templates import DecisionPrompt
 from .compatibility import (
     check_backbone,
@@ -58,24 +60,57 @@ class Assembly:
     data: dict
     component_code: dict
 
+    def inspect_distillation(self, training):
+        from ..core.catalog import plugins
+
+        for _, extension, options in plugins("distillers"):
+            if validate := getattr(extension, "validate_plan", None):
+                validate(self, training, options)
+
+    def inspect_export(self, training):
+        from ..artifacts.formats import selected_format
+        from .controls import verification
+
+        try:
+            fmt, _ = selected_format(self.component_code, training)
+            fmt.check(
+                {"decision": self.spec, "training": training},
+                verification(training.get("export_verify", False))["enabled"],
+            )
+            if fmt.kind != "native" and any(
+                g == "quantizers" for g, _ in self.component_code
+            ):
+                raise ValueError(
+                    f"export.format {fmt.name} requires unquantized native weights"
+                )
+        except ValueError as exc:
+            raise DiagnosticError(
+                Conflict(
+                    "export.format",
+                    "export",
+                    str(exc),
+                    fields=("export.format", "backbone.path", "head", "readout"),
+                )
+            ) from exc
+
     def inspect_model(self, training, device=None):
         import torch
         from ..core.attention import BackboneBatch
         from ..core.scoring import read_features
         from ..training.prefix import pack_inputs
 
+        self.inspect_export(training)
+        self.inspect_distillation(training)
         adapter = backbone_adapter(self.profile["model_type"])
         if check_runtime := getattr(adapter, "check_runtime", None):
             check_runtime(self.template.attention, device)
-        if training["backbone_tuning"] == "lora":
-            targets = self.profile["lora_target_modules"]
-            wrapped = adapter.validate_lora_targets(self.backbone_config, targets)
-            if wrapped is not None and training.get("lora_init", "default").startswith(
-                "pissa"
-            ):
-                from ..artifacts.pissa import projections
+        from ..core.tuning import Lifecycle
 
-                projections(wrapped.unload(), targets, training["lora_rank"])
+        tuner = Lifecycle(training["backbone_tuning"])
+        if hasattr(tuner, "validate_plan"):
+            tuner.call("validate_plan", self.template.attention, training)
+        if hasattr(tuner, "inspect"):
+            tuner.call("inspect", adapter, self.backbone_config, self.profile, training)
         if (
             head_config(self.spec).get("initialization") == "token"
             and hasattr(self.backbone_config, "puzuo_backbone_dtype")
@@ -132,7 +167,21 @@ class Assembly:
                 )
             counts = torch.full((questions,), count)
             counts[0] = max(1, count - 1)
-            if candidate:
+            features = inspect_features(
+                head.module, self.template.readout_impl, features
+            )
+            if routes := getattr(head.module, "task_scorers", None):
+                for kind, branch in routes.items():
+                    limits = counts.clamp(max=branch.output_rows)
+                    logits = head.module.route(
+                        features.float(), limits, [kind] * questions, branch.output_rows
+                    )
+                    if (
+                        logits.shape != (questions, branch.output_rows)
+                        or not torch.isfinite(logits).all()
+                    ):
+                        raise ValueError(f"heads.{kind} produced invalid scores")
+            elif candidate:
                 logits = head.score_candidates(features.float(), counts)
                 if not isinstance(logits, torch.Tensor) or logits.shape != (2, count):
                     raise ValueError(
@@ -149,13 +198,31 @@ class Assembly:
                     )
 
 
+def inspect_features(module, readout, features):
+    import torch
+
+    if network := getattr(module, "token_graph", None):
+        features = network.probe(readout)
+    if getattr(module, "feature_layers", ()):
+        features = torch.cat(
+            [
+                features.new_zeros((*features.shape[:-1], n))
+                for n in module.input_widths
+            ],
+            dim=-1,
+        )
+    return features
+
+
 def encode_spec(spec):
     return (json.dumps(spec, ensure_ascii=False, indent=2) + "\n").encode()
 
 
-def load_model_inputs(config, *, require_train=True, changes=None):
+def load_model_inputs(config, *, require_train=True, changes=None, content=None):
     try:
-        model = load_model(config, require_train=require_train, changes=changes)
+        model = load_model(
+            config, require_train=require_train, changes=changes, content=content
+        )
         return model, model.experiment.base_path()
     except DiagnosticError:
         raise
@@ -178,12 +245,11 @@ def resolve_model_backbone(base, spec, *, shared_prefix_training=False):
 def resolve_assembly(
     experiment, base, spec, content, config, profile, adapter, *, training_checks=True
 ):
-    from transformers import AutoTokenizer
+
+    from ..core.attention import native_visibility
 
     head, _ = resolve_head(head_config(spec))
-    tokenizer = AutoTokenizer.from_pretrained(
-        base, local_files_only=True, trust_remote_code=False
-    )
+    tokenizer = local_tokenizer(base)
     renderer = DecisionPrompt(tokenizer, spec)
     training = experiment.training
     if "shared_prefix_training" in training.get("automatic_options", ()):
@@ -191,10 +257,21 @@ def resolve_assembly(
 
         training["shared_prefix_training"] = (
             training["trainable"] != "head"
+            and not renderer.network_inputs
             and not renderer.joint
+            and native_visibility()
             and supports_packed(renderer.readout_impl)
             and renderer.attention in profile["packed_attention_modes"]
             and training["attention_backend"] == "sdpa"
+        )
+    if renderer.network_inputs:
+        from .network import check_streams
+
+        check_streams(
+            renderer.network_inputs,
+            renderer.attention,
+            training["shared_prefix_training"],
+            training["trainable"] == "head",
         )
     options = resolve_data_options(experiment)
     modes, packed, backbone_conflicts = check_backbone(
@@ -229,7 +306,10 @@ def resolve_assembly(
     specific = (*backbone_conflicts, *check_scoring_layout(renderer, head), *validation)
     if renderer.material_boundary_conflict:
         specific += (renderer.material_boundary_conflict,)
-    conflicts = (*specific, *check_requirements(components, specific))
+    from ..core.registry import negotiate
+
+    clashes = negotiate(components, experiment.component_code)
+    conflicts = (*specific, *clashes, *check_requirements(components, specific))
     assembly = None
     if not conflicts:
         rows = {
@@ -251,11 +331,60 @@ def resolve_assembly(
     )
 
 
+def check_tower_losses(experiment, network, widths):
+    from ..core import catalog
+    from .network import check_retrieval
+
+    for (group, name), code in experiment.component_code.items():
+        if group != "losses":
+            continue
+        factory = catalog.instantiate(code)
+        if getattr(factory, "scope", None) == "retrieval":
+            check_retrieval(
+                network,
+                widths,
+                experiment.components["types"],
+                experiment.training["batch_size"],
+                code.options or {},
+                f"loss.{code.order}",
+                getattr(factory, "batch_negatives", False),
+            )
+
+
 def resolve_recipe(experiment, base, *, training_checks=True):
     parts = experiment.components
     backbone = parts["backbone"]
-    config, profile, adapter = resolve_backbone_profile(base)
+    try:
+        config, profile, adapter = resolve_backbone_profile(base)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise DiagnosticError(
+            Conflict(
+                "backbone.missing",
+                "backbone",
+                f"cannot load the local backbone configuration at {exc.filename or base}",
+                fields=("backbone.path",),
+            )
+        ) from exc
     head = {"initialization": "random", **parts["head"]}
+    if "graph" in head:
+        from copy import deepcopy
+        from .structure import normalize_layers
+
+        head["graph"] = deepcopy(head["graph"])
+        normalize_layers(head["graph"], config.num_hidden_layers)
+        if "branches" in head["graph"] and (
+            experiment.data["choice_strategy"] != "listwise"
+            or experiment.deployment["choice_strategy"] != "listwise"
+        ):
+            raise ValueError(
+                "independent heads require listwise views. Use a shared head for binary pointwise conversions."
+            )
+    if getattr(adapter, "embedding_only", False):
+        from .network import check_embedding_source
+
+        check_embedding_source(
+            head.get("graph", {}).get("network"), head.get("initialization")
+        )
     template_config = parts["template"]
     spec = {
         "types": parts["types"],
@@ -266,10 +395,10 @@ def resolve_recipe(experiment, base, *, training_checks=True):
         spec["prompt"] = template_config["prompt"]
     if parts.get("question_layout") == "joint":
         spec["question_layout"] = "joint"
-    choices = parts["labels"].get("choice", [])
+    choices = pointwise_labels(parts["labels"], resolve_tasks(parts["types"]))
     if (
         len(choices) == 1
-        and "noul" not in parts["types"]
+        and BINARY_VIEW not in parts["types"]
         and (
             experiment.data["choice_strategy"] != "listwise"
             or experiment.deployment["choice_strategy"] == "pointwise"
@@ -277,28 +406,56 @@ def resolve_recipe(experiment, base, *, training_checks=True):
     ):
         # A one-option label table has no second row to reuse for an internal false/true view.
         second = "B" if choices[0] != "B" else "A"
-        spec["labels"] = {**parts["labels"], "noul": [choices[0], second]}
+        spec["labels"] = {**parts["labels"], BINARY_VIEW: [choices[0], second]}
     attention = backbone["attention"]
     if attention is None:
         attention = (
             "bidirectional"
             if parts["question_layout"] == "joint"
+            or (adapter.is_encoder and head.get("graph", {}).get("network"))
             else ("prefix" if adapter.is_encoder else "causal")
         )
+    if head.get("graph", {}).get("backbones"):
+        from ..core.ensemble import resolve_encoders
+
+        resolve_encoders(head["graph"], base, attention)
+    widths = {}
+    if network := head.get("graph", {}).get("network"):
+        from .network import geometry
+        from ..core.catalog import implementation
+
+        from ..core.media import resolve_media
+
+        resolve_media(network, base, config, attention, experiment)
+        widths = geometry(
+            network,
+            config.hidden_size,
+            [b["hidden_size"] for b in head["graph"].get("backbones", ())],
+            lambda name: getattr(implementation("blocks", name), "shape", "same"),
+        )
+    check_tower_losses(experiment, network, widths)
     if adapter.is_encoder and head["initialization"] == "token":
         raise DiagnosticError(
-            Conflict(
+            Conflict.rule(
                 "head.token_initialization",
                 "head",
                 "token initialization requires a causal LM",
+                fields=("head.options.initialization", "backbone.path"),
             )
         )
     max_tokens = experiment.data["max_prompt_tokens"]
     if adapter.is_encoder:
-        max_tokens = min(max_tokens, config.max_position_embeddings)
+        limit = (
+            adapter.token_limit(config)
+            if hasattr(adapter, "token_limit")
+            else config.max_position_embeddings
+        )
+        max_tokens = min(max_tokens, limit)
     spec.update(attention=attention, max_prompt_tokens=max_tokens)
     spec.update(format_id=NATIVE_TEMPLATE_FORMAT, readout=parts["readout"]["type"])
     spec["deployment"] = dict(experiment.deployment)
+    if "task_losses" in parts:
+        spec["task_losses"] = parts["task_losses"]
     spec["component_code"] = component_manifest(experiment.component_code)
     spec["data_components"] = dict(sorted(experiment.data_components.items()))
     spec["question_schema"] = MODEL_QUESTION_SCHEMA
@@ -332,7 +489,7 @@ def resolve_recipe(experiment, base, *, training_checks=True):
 
 def require_assembly(plan):
     if plan.conflicts:
-        raise ValueError(format_conflicts(plan.report()))
+        raise AssemblyError(plan.report())
     return plan.assembly
 
 
@@ -383,16 +540,13 @@ def compile_selected(experiment, base, *, inspect_model, device, training_checks
                     "training.attention_backend",
                     "training",
                     str(exc),
-                    alternatives=[
-                        (
-                            {"training.attention_backend": "sdpa"},
-                            "Selects the SDPA training attention backend.",
-                        )
-                    ],
+                    fields=("training.attention_backend", "backbone.attention"),
                 )
             )
         try:
             plan.assembly.inspect_model(experiment.training, device)
+        except DiagnosticError as exc:
+            return plan.with_conflicts(exc.conflict)
         except ImportError as exc:
             return plan.with_conflicts(dependency_conflict(exc, "model"))
         except ASSEMBLY_ERRORS as exc:

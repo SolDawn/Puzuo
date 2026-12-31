@@ -5,22 +5,57 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  scope:
+    name: Check documentation and select tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      suite: ${{ steps.select.outputs.suite }}
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/tests/ci_scope.py
+      - name: Check local links and SVG files
+        run: python3 .github/tests/check_docs.py
+      - uses: actions/setup-python@v6
+        if: steps.select.outputs.suite == 'docs'
+        with:
+          python-version: "3.12"
+      - name: Verify documentation in the source distribution
+        if: steps.select.outputs.suite == 'docs'
+        env:
+          PIP_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt
+        run: |
+          python -m pip install "build>=1.2" "setuptools>=77" wheel
+          python -m build --no-isolation --sdist
+          python .github/tests/check_sdist.py
+
   test:
-    name: test (${{ matrix.python-version }}, ${{ matrix.dependencies }})
+    needs: scope
+    if: needs.scope.outputs.suite != 'docs'
+    name: ${{ needs.scope.outputs.suite }} (${{ matrix.python-version }}, ${{ matrix.dependencies }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Docs-only pushes must not cancel pending code checks. Full runs are independent.
+    concurrency:
+      group: ci-${{ needs.scope.outputs.suite == 'full' && github.run_id || github.event.pull_request.number || github.ref }}-${{ matrix.python-version }}-${{ matrix.dependencies }}
+      cancel-in-progress: ${{ needs.scope.outputs.suite == 'quick' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {python-version: "3.10", dependencies: locked}
-          - {python-version: "3.12", dependencies: locked}
-          - {python-version: "3.12", dependencies: latest}
+        include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     env:
       HF_HUB_OFFLINE: "1"
       OMP_NUM_THREADS: "2"
@@ -30,35 +65,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            .github/ci-constraints.txt
       - name: Build wheel and source distribution on the runner
         run: |
           python -m pip install "build>=1.2" "setuptools>=77" wheel
           python -m build --no-isolation
-      - name: Verify the public recipe and data in the source distribution
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          from tarfile import open
-
-          (source,) = Path("dist").glob("*.tar.gz")
-          with open(source) as archive:
-              files = {entry.name.partition("/")[2] for entry in archive if entry.isfile()}
-
-          expected = {
-              "data/example/train.jsonl",
-              "data/example/validation.jsonl",
-              "recipes/example/model.yaml",
-              "recipes/example/request.json",
-          }
-          actual = {path for path in files if path.startswith(("data/", "recipes/"))}
-          if missing := (expected | {"components/heads/example_tanh.py"}) - files:
-              raise SystemExit(f"Missing walkthrough files: {sorted(missing)}")
-          if unexpected := actual - expected:
-              raise SystemExit(f"Found {len(unexpected)} unexpected data or recipe files")
-          PY
+      - name: Verify recipes, data and documentation in the source distribution
+        run: python .github/tests/check_sdist.py
       - name: Install Puzuo with CPU PyTorch and verify the packaged CLI
         run: |
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.11.0,<2.12'
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.13.0,<2.15'
           python -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
           python -I "$GITHUB_WORKSPACE/.github/tests/test_installed_wheel.py"
@@ -67,13 +86,30 @@ jobs:
           wheels=(dist/*.whl)
           python -m pip install "${wheels[0]}[dev]"
           python -m pip check
-      - name: Lint and check the component contracts
+      - name: Enable ONNX round-trip tests
+        if: needs.scope.outputs.suite == 'full' && matrix.python-version == '3.12' && matrix.dependencies == 'locked'
+        run: |
+          wheels=(dist/*.whl)
+          python -m pip install "${wheels[0]}[onnx]"
+          python -m pip check
+      - name: Check lint and formatting
         if: matrix.dependencies == 'locked'
         run: |
           python -m ruff check .
           python -m ruff format --check .
-          python -m mypy
+      - name: Check static types
+        if: needs.scope.outputs.suite == 'full' && matrix.dependencies == 'locked'
+        run: python -m mypy
+      - name: Smoke test assembly, training, resume, export and inference
+        if: needs.scope.outputs.suite == 'quick'
+        run: |
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$GITHUB_WORKSPACE/tests" python -m unittest -v \
+            test_heads test_diagnostics test_init test_reporting test_network \
+            test_inference.LocalInferenceTests.test_repository_example_uses_a_single_config_for_all_three_tasks \
+            test_inference.LocalInferenceTests.test_full_checkpoint_and_frozen_head_survive_resume_and_export
       - name: Run tests and the offline component matrix
+        if: needs.scope.outputs.suite == 'full'
         env:
           COVERAGE_RCFILE: ${{ github.workspace }}/pyproject.toml
         run: |
@@ -81,3 +117,11 @@ jobs:
           puzuo --help
           python -m coverage run -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
           python -m coverage report
+      - name: Verify dashboard interaction on Chromium
+        if: needs.scope.outputs.suite == 'full' && matrix.python-version == '3.12' && matrix.dependencies == 'locked'
+        run: |
+          cp .github/tests/dashboard.mjs "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          npm install --no-save playwright-core@1.66.0
+          ./node_modules/.bin/playwright-core install --with-deps chromium --only-shell
+          node dashboard.mjs

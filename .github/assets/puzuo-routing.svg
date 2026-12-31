@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="340" viewBox="0 0 960 340" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">Three-head review model</title>
+  <desc id="desc">Pool the last two Qwen3 layers separately, mix their vectors and project to 128 dimensions. Route each task to its own scoring head.</desc>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #151b27; }
+    .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .muted { fill: #506079; }
+    .blue { fill: #2055d8; }
+    .frame { fill: #f7f9fd; stroke: #dbe3f0; }
+    .panel { fill: #fff; stroke: #cbd7eb; }
+    .focus { fill: #eaf1ff; stroke: #9cb8f9; }
+    .wire, .icon { fill: none; stroke: #7ea2ee; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .icon { stroke: #2860e8; stroke-width: 2.3; }
+    .rule { fill: none; stroke: #dbe3f0; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #eff4ff; }
+      .muted { fill: #b4c2da; }
+      .blue { fill: #91b4ff; }
+      .frame { fill: #101621; stroke: #2d384d; }
+      .panel { fill: #192234; stroke: #364862; }
+      .focus { fill: #162c53; stroke: #4669aa; }
+      .wire { stroke: #668bd4; }
+      .icon { stroke: #92b4ff; }
+      .rule { stroke: #324059; }
+    }
+  </style>
+  <rect class="frame" x="0.5" y="0.5" width="959" height="339" rx="18"/>
+  <text x="32" y="48" font-size="26" font-weight="680" text-anchor="start">One backbone, three task heads</text>
+  <text class="mono muted" x="928" y="46" font-size="16" font-weight="450" text-anchor="end">recipes/assembly/model.yaml</text>
+  <path class="rule" d="M32 70H928"/>
+  <text class="muted" x="133" y="106" font-size="17" font-weight="500" text-anchor="middle">Feature extraction</text>
+  <text class="muted" x="397" y="106" font-size="17" font-weight="500" text-anchor="middle">Fusion and projection</text>
+  <text class="muted" x="663" y="106" font-size="17" font-weight="500" text-anchor="middle">Task head</text>
+  <text class="muted" x="864" y="106" font-size="17" font-weight="500" text-anchor="middle">Prediction</text>
+  <path class="wire" d="M234 165H250Q261 165 261 176V263Q261 274 250 274H234M261 219H284"/>
+  <path class="wire" d="M278 214l6 5-6 5"/>
+  <rect class="panel" x="32" y="127" width="202" height="76" rx="11"/>
+  <text x="133" y="161" font-size="19" font-weight="650" text-anchor="middle">Qwen3  ·  Layer −1</text>
+  <text class="mono muted" x="133" y="187" font-size="16" font-weight="500" text-anchor="middle">attention-pooling</text>
+  <rect class="panel" x="32" y="236" width="202" height="76" rx="11"/>
+  <text x="133" y="270" font-size="19" font-weight="650" text-anchor="middle">Qwen3  ·  Layer −2</text>
+  <text class="mono muted" x="133" y="296" font-size="16" font-weight="500" text-anchor="middle">attention-pooling</text>
+  <rect class="focus" x="292" y="126" width="210" height="186" rx="12"/>
+  <text class="mono blue" x="397" y="163" font-size="20" font-weight="650" text-anchor="middle">weighted-sum</text>
+  <path class="icon" d="M397 176V195M392 190L397 195 402 190"/>
+  <text class="mono" x="397" y="225" font-size="20" font-weight="600" text-anchor="middle">linear → 128</text>
+  <text class="mono muted" x="397" y="257" font-size="18" font-weight="500" text-anchor="middle">rmsnorm</text>
+  <text class="mono muted" x="397" y="285" font-size="18" font-weight="500" text-anchor="middle">residual</text>
+  <path class="wire" d="M502 219H553M553 153H542Q531 153 531 164V274Q531 285 542 285H553"/>
+  <path class="wire" d="M547 148l6 5-6 5"/>
+  <rect class="panel" x="561" y="126" width="204" height="54" rx="10"/>
+  <text class="mono muted" x="577" y="159" font-size="17" font-weight="500" text-anchor="start">noul</text>
+  <path class="rule" d="M657 141v24"/>
+  <text class="mono blue" x="711" y="159" font-size="17" font-weight="650" text-anchor="middle">linear</text>
+  <path class="wire" d="M765 153h27"/>
+  <path class="wire" d="M786 148l6 5-6 5"/>
+  <text x="866" y="160" font-size="19" font-weight="600" text-anchor="middle">Probability</text>
+  <path class="wire" d="M547 214l6 5-6 5"/>
+  <rect class="panel" x="561" y="192" width="204" height="54" rx="10"/>
+  <text class="mono muted" x="577" y="225" font-size="17" font-weight="500" text-anchor="start">choice</text>
+  <path class="rule" d="M657 207v24"/>
+  <text class="mono blue" x="711" y="225" font-size="17" font-weight="650" text-anchor="middle">mlp</text>
+  <path class="wire" d="M765 219h27"/>
+  <path class="wire" d="M786 214l6 5-6 5"/>
+  <text x="866" y="226" font-size="19" font-weight="600" text-anchor="middle">Action</text>
+  <path class="wire" d="M547 280l6 5-6 5"/>
+  <rect class="panel" x="561" y="258" width="204" height="54" rx="10"/>
+  <text class="mono muted" x="577" y="291" font-size="17" font-weight="500" text-anchor="start">score</text>
+  <path class="rule" d="M657 273v24"/>
+  <text class="mono blue" x="711" y="291" font-size="17" font-weight="650" text-anchor="middle">ordinal</text>
+  <path class="wire" d="M765 285h27"/>
+  <path class="wire" d="M786 280l6 5-6 5"/>
+  <text x="866" y="292" font-size="19" font-weight="600" text-anchor="middle">Mean level</text>
+</svg>

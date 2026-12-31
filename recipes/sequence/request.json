@@ -1,0 +1,12 @@
+{
+  "tokens": [
+    "Jules",
+    "visited",
+    "Rome"
+  ],
+  "labels": {
+    "PER": "person",
+    "LOC": "location",
+    "O": "other"
+  }
+}

@@ -13,8 +13,8 @@ from ..core.heads import head_config
 from ..core.pointwise import training_question_views
 from ..core.tasks import encode_target, question_options, resolve_task
 from .prepared import PREPARED_FORMAT, common_token_prefix, tokenizer_fingerprints
+from .sources import source_digest
 from .records import (
-    jsonl_lines,
     load_record_json,
     question_context,
     record_context,
@@ -136,6 +136,14 @@ def parse_row(
             on_prompt(qid, prompt)
         prepared = {
             "input_ids": prompt.input_ids,
+            **(
+                {
+                    **({"media": prompt.media} if prompt.media else {}),
+                    "stream_lengths": prompt.stream_lengths,
+                }
+                if prompt.stream_lengths
+                else {}
+            ),
             "type": prompt.kind,
             "num_options": len(prompt.rows),
             "target": target,
@@ -174,6 +182,14 @@ def parse_row(
             positions = {key: index for index, key in enumerate(pair.keys)}
             prepared["choice_pair"] = {
                 "input_ids": pair.input_ids,
+                **(
+                    {
+                        **({"media": pair.media} if pair.media else {}),
+                        "stream_lengths": pair.stream_lengths,
+                    }
+                    if pair.stream_lengths
+                    else {}
+                ),
                 "original_to_paired": [positions[key] for key in prompt.keys],
                 **({"prefix_length": pair.prefix_length} if pair.prefix_length else {}),
                 **(
@@ -228,6 +244,39 @@ def compact_rows(rows):
     yield from rows
 
 
+def supervision(record, rows):
+    import math
+
+    for name in ("teacher_logits", "teacher_hidden"):
+        if name not in record:
+            continue
+        values = record[name]
+        if not isinstance(values, dict) or values.keys() != record["questions"].keys():
+            raise ValueError(f"{name} must map every question ID to a vector")
+        for row in rows:
+            origin = row["origin"]
+            if origin["candidate_id"] is not None:
+                raise ValueError("offline teacher signals require listwise data")
+            vector = values[origin["question_id"]]
+            if (
+                name == "teacher_logits"
+                and isinstance(vector, dict)
+                and set(vector) == set(row["option_keys"])
+            ):
+                vector = [vector[key] for key in row["option_keys"]]
+            if (
+                not isinstance(vector, list)
+                or not vector
+                or any(
+                    type(v) not in (float, int) or not math.isfinite(v) for v in vector
+                )
+            ):
+                raise ValueError(f"{name} requires a nonempty finite numeric vector")
+            if name == "teacher_logits" and len(vector) != row["num_options"]:
+                raise ValueError("teacher_logits must score every active option")
+            row[name] = vector
+
+
 def training_records(
     source, template, options, *, limit=None, on_prompt=None, line_number=None
 ):
@@ -236,31 +285,88 @@ def training_records(
     pair_rng = (
         random.Random(options["seed"]) if options["choice_pair_fraction"] else None
     )
-    lines = jsonl_lines(source)
-    try:
+    from ..core.catalog import plugins
+
+    processors = [(impl, {}, options) for _, impl, options in plugins("processors")]
+    from .sources import source_rows
+
+    lines = source_rows(source, options.get("reader"))
+
+    def inputs():
         for number, line in islice(lines, limit):
             if line_number is not None and number > line_number:
                 break
             selected = line_number is None or number == line_number
-            if not selected and rng is None and pair_rng is None:
+            if not selected and rng is None and pair_rng is None and not processors:
                 continue
             with record_context(source, number):
-                rows = list(
-                    parse_row(
-                        load_record_json(line),
-                        template,
-                        rng,
-                        pair_rng,
-                        options["choice_pair_fraction"],
-                        options["choice_strategy"],
-                        line_number=number,
-                        on_prompt=on_prompt if selected else None,
-                    )
+                record = load_record_json(line) if isinstance(line, str) else line
+                for processor, state, params in processors:
+                    record = processor.process(record, state, params)
+                    if record is None:
+                        break
+            if record is not None or not processors:
+                yield number, record, selected
+
+    def render(item):
+        number, record, selected = item
+        with record_context(source, number):
+            rows = list(
+                parse_row(
+                    record,
+                    template,
+                    rng,
+                    pair_rng,
+                    options["choice_pair_fraction"],
+                    options["choice_strategy"],
+                    line_number=number,
+                    on_prompt=on_prompt if selected else None,
                 )
-            if selected:
-                yield number, rows
+            )
+            if not selected:
+                return None
+            supervision(record, rows)
+            if rng is not None and any(
+                isinstance(v, list) for v in record.get("teacher_logits", {}).values()
+            ):
+                raise ValueError(
+                    "use option-keyed teacher_logits with data.shuffle_choice"
+                )
+            for row in rows:
+                for key in ("weight", "difficulty"):
+                    if key in record:
+                        row[key] = record[key]
+            return number, rows
+
+    # Keep stateful processors ordered. Shared random streams and preview callbacks
+    # need serial rendering to preserve the existing seeded views and observations.
+    workers = (
+        options.get("preprocess_workers", 0)
+        if rng is None and pair_rng is None and on_prompt is None
+        else 0
+    )
+    try:
+        yield from filter(None, ordered_render(inputs(), render, workers))
     finally:
         lines.close()
+
+
+def ordered_render(items, render, workers):
+    if workers < 2:
+        yield from map(render, items)
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from collections import deque
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = deque()
+        for item in items:
+            pending.append(pool.submit(copy_context().run, render, item))
+            if len(pending) >= 2 * workers:
+                yield pending.popleft().result()
+        for future in pending:
+            yield future.result()
 
 
 def prepare_file(
@@ -276,7 +382,8 @@ def prepare_file(
 ):
     preparation = {
         **options,
-        "source_sha256": source_sha256 or file_sha256(source_path),
+        "source_sha256": source_sha256
+        or source_digest(source_path, options.get("reader")),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     count = 0
@@ -300,7 +407,10 @@ def prepare_file(
             if not count:
                 raise ValueError(f"{source_path}: no labeled questions")
             out.flush()
-            if source_sha256 and file_sha256(source_path) != source_sha256:
+            if (
+                source_sha256
+                and source_digest(source_path, options.get("reader")) != source_sha256
+            ):
                 raise ValueError(f"{source_path} changed while preparing data")
             save_spec(output_spec, spec_bytes)
             tmp.replace(output)

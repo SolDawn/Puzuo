@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "puzuo-example-metrics"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["puzuo>=1.0"]
+
+[project.entry-points."puzuo.components"]
+lab = "decision_lab"
+
+[tool.setuptools]
+packages = ["decision_lab", "decision_lab.metrics"]
+
+[tool.setuptools.package-data]
+decision_lab = ["metrics/accepted.py"]

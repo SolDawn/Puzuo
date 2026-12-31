@@ -1,19 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="292" viewBox="0 0 960 292" xml:lang="en" role="img" aria-labelledby="title desc">
-  <title id="title">Puzuo · Assemble, accelerate training, and export text decision models</title>
-  <desc id="desc">One model.yaml assembles framework backbones and question types with a template, answer labels, a readout, and a scoring head.</desc>
-  <style>text { font-family: Inter, "Helvetica Neue", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }</style>
-  <rect width="960" height="292" rx="12" fill="#f7f9f6"/>
-  <path id="logo" transform="translate(34 24) scale(.72)" fill="#446A58" fill-rule="evenodd" d="M12 24h18v8h36v-8h18v18H72v14H59v18H37V56H24V42H12z M42 42h12v10H42z"/>
-  <text x="112" y="76" font-size="32" font-weight="600" fill="#192e28" text-anchor="start" letter-spacing="-0.65">Puzuo</text>
-  <text x="42" y="153" font-size="42" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="-0.6">Build and train text</text>
-  <text x="42" y="204" font-size="42" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="-0.6">decision models.</text>
-  <text x="44" y="254" font-size="19" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">Share prefixes in training. Export for inference.</text>
-  <text x="485" y="57" font-size="22" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">model.yaml</text>
-  <path d="M605 51H914" fill="none" stroke="#cedbd2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M485 79H916V150H705V163H677V150H485Z" fill="#dceade" stroke="none" stroke-width="0" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M485 155H672V168H710V155H916V247H485Z" fill="#e7ece8" stroke="none" stroke-width="0" stroke-linejoin="round" stroke-linecap="round"/>
-  <text x="507" y="105" font-size="16" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">Framework support</text>
-  <text x="507" y="136" font-size="23" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">Backbone  /  Question types</text>
-  <text x="507" y="195" font-size="16" font-weight="400" fill="#50665d" text-anchor="start" letter-spacing="0">Project components</text>
-  <text x="507" y="226" font-size="20" font-weight="500" fill="#192e28" text-anchor="start" letter-spacing="0">Template  /  Labels  /  Readout  /  Head</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="240" viewBox="0 0 960 240" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">Puzuo · A Framework for Model Assembly and Training</title>
+  <desc id="desc">A YAML recipe connects a backbone and network layers to multiple task heads.</desc>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #171717; }
+    .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+    .muted { fill: #506079; }
+    .frame { fill: #f7f9fd; stroke: #dbe3f0; }
+    .panel { fill: #fff; stroke: #cbd7eb; }
+    .focus { fill: #eaf1ff; stroke: #9cb8f9; }
+    .wire, .icon { fill: none; stroke: #7ea2ee; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .icon { stroke: #2860e8; stroke-width: 2.3; }
+    .mark { fill: black; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #fafafa; }
+      .muted { fill: #b4c2da; }
+      .frame { fill: #101621; stroke: #2d384d; }
+      .panel { fill: #192234; stroke: #364862; }
+      .focus { fill: #162c53; stroke: #4669aa; }
+      .wire { stroke: #668bd4; }
+      .icon { stroke: #92b4ff; }
+      .mark { fill: white; }
+    }
+  </style>
+  <rect class="frame" x="0.5" y="0.5" width="959" height="239" rx="18"/>
+  <path class="mark" transform="translate(40 32) scale(1.02)" fill-rule="evenodd" d="M12 24h18v8h36v-8h18v18H72v14H59v18H37V56H24V42H12z M42 42h12v10H42z"/>
+  <text x="144" y="104" font-size="68" font-weight="750" text-anchor="start" letter-spacing="-3.2">Puzuo</text>
+  <text x="52" y="153" font-size="28" font-weight="650" letter-spacing="-0.8">A Framework for</text>
+  <text x="52" y="190" font-size="28" font-weight="650" letter-spacing="-0.8">Model Assembly and Training</text>
+  <path class="wire" d="M558 120H853M779 120H798Q810 120 810 108V66Q810 54 822 54H853M779 120H798Q810 120 810 132V174Q810 186 822 186H853"/>
+  <rect class="panel" x="508" y="95" width="50" height="50" rx="12"/>
+  <g transform="translate(520 107) scale(1.08)">
+  <path class="icon" d="M8 4H6Q4 4 4 6V9L1 12L4 15V18Q4 20 6 20H8M16 4H18Q20 4 20 6V9L23 12L20 15V18Q20 20 18 20H16M13.5 8L10.5 16"/>
+  </g>
+  <rect class="panel" x="853" y="32" width="46" height="44" rx="11"/>
+  <g transform="translate(864 42) scale(1)">
+  <path class="icon" d="M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M8.5 12l2.5 2.5 5-5"/>
+  </g>
+  <rect class="panel" x="853" y="98" width="46" height="44" rx="11"/>
+  <g transform="translate(864 108) scale(1)">
+  <path class="icon" d="M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2"/>
+  </g>
+  <rect class="panel" x="853" y="164" width="46" height="44" rx="11"/>
+  <g transform="translate(864 174) scale(1)">
+  <path class="icon" d="M4 20v-6M10 20V6M16 20V10M22 20V3"/>
+  </g>
+  <!-- A four-by-four array of modules above two feature planes. -->
+  <g transform="translate(685 0)" stroke-linejoin="round">
+  <g transform="translate(0 153)" stroke="#6799fa" stroke-width="1.25">
+    <path d="M-102 0L0 51 102 0 0-51Z" fill="#d6e5ff"/>
+    <path d="M-102 0V11L0 62V51Z" fill="#aac8ff"/>
+    <path d="M0 51V62L102 11V0Z" fill="#7fa9fd"/>
+    <path d="M-77 12L25-39M-51 25.5L51-25.5M-25 39L77-12M77 12L-25-39M51 25.5L-51-25.5M25 39L-77-12" stroke="#fff" stroke-opacity=".9"/>
+  </g>
+  <g transform="translate(0 125)" stroke="#6799fa" stroke-width="1.25">
+    <path d="M-102 0L0 51 102 0 0-51Z" fill="#edf4ff"/>
+    <path d="M-102 0V11L0 62V51Z" fill="#c1d8ff"/>
+    <path d="M0 51V62L102 11V0Z" fill="#97bcff"/>
+    <path d="M-77 12L25-39M-51 25.5L51-25.5M-25 39L77-12M77 12L-25-39M51 25.5L-51-25.5M25 39L-77-12" stroke="#fff" stroke-opacity=".9"/>
+  </g>
+  <defs><g id="tile" stroke="#fff" stroke-width=".8"><path d="M-24 0L0 12 24 0 0-12Z" fill="currentColor"/><path d="M-24 0V17L0 29V12Z" fill="#598bfc"/><path d="M0 12V29L24 17V0Z" fill="#2459d5"/></g></defs>
+  <use href="#tile" x="0" y="49" color="#c2d9ff"/>
+  <use href="#tile" x="-26" y="62" color="#93baff"/>
+  <use href="#tile" x="-52" y="75" color="#93baff"/>
+  <use href="#tile" x="-78" y="88" color="#c2d9ff"/>
+  <use href="#tile" x="26" y="62" color="#93baff"/>
+  <use href="#tile" x="0" y="75" color="#3e78fa"/>
+  <use href="#tile" x="-26" y="88" color="#709fff"/>
+  <use href="#tile" x="-52" y="101" color="#93baff"/>
+  <use href="#tile" x="52" y="75" color="#93baff"/>
+  <use href="#tile" x="26" y="88" color="#3e78fa"/>
+  <use href="#tile" x="0" y="101" color="#3e78fa"/>
+  <use href="#tile" x="-26" y="114" color="#93baff"/>
+  <use href="#tile" x="78" y="88" color="#c2d9ff"/>
+  <use href="#tile" x="52" y="101" color="#93baff"/>
+  <use href="#tile" x="26" y="114" color="#93baff"/>
+  <use href="#tile" x="0" y="127" color="#c2d9ff"/>
+  </g>
 </svg>

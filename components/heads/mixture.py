@@ -3,6 +3,7 @@
 
 class GatedMixtureHead:
     interface_version = 1
+    parameters = {"experts": {"type": "integer", "minimum": 2, "default": 4}}
 
     def validate(self, options):
         experts = options.get("experts", 4)

@@ -18,6 +18,7 @@ from uuid import uuid4
 from weakref import finalize
 
 from ..recipe.configuration import definition
+from .kinds import SLOTS
 from .settings import QUESTION_LAYOUTS
 from .extensions import (
     INTERFACE_VERSIONS,
@@ -32,8 +33,8 @@ BUNDLED_COMPONENTS = (
     if (PACKAGE_DIR.parent / "pyproject.toml").is_file()
     else PACKAGE_DIR
 ) / "components"
-SUFFIXES = {"heads": ".py", "labels": ".json", "templates": ".jinja"}
-PYTHON_GROUPS = frozenset({"heads"})
+SUFFIXES = {s.group: s.suffix for s in SLOTS}
+PYTHON_GROUPS = frozenset(s.group for s in SLOTS if s.suffix == ".py")
 COMPONENT_NAME_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 TEMPLATE_HEADER = re.compile(r"\A\{#-?[ \t]*puzuo[ \t]*\r?\n(.*?)-?#\}", re.DOTALL)
 
@@ -219,7 +220,8 @@ def project_root(start=None):
         ):
             return ancestor
     for ancestor in ancestors:
-        if (ancestor / "recipes").is_dir():
+        # A new recipe may be checked in memory before recipes/ exists.
+        if (ancestor / "recipes").is_dir() or ancestor / "recipes" in directory.parents:
             return ancestor
     return directory
 
@@ -299,10 +301,19 @@ def component_source(component_dir, group, name, *, files=None):
 
 
 def missing_component(component_dir, group, name, field, files):
+    from .contracts import Conflict, DiagnosticError
+
     message = f"{field}: {group}/{name} was not found in {component_dir / group}"
+    choices = sorted(
+        {key for file in files if not file.error for key in file.declarations}
+    )
+    if choices:
+        message += "\n  Available     " + ", ".join(choices)
     if details := invalid_declaration_details(files):
         message += f"\nFiles with invalid declarations:\n{details}"
-    return ValueError(message)
+    return DiagnosticError(
+        Conflict("component.missing", field, message, fields=(field,))
+    )
 
 
 def component_file(component_dir, group, name, field):
@@ -351,6 +362,10 @@ class ComponentCode:
     name: str
     entry: Path
     files: tuple[tuple[str, bytes], ...]
+    options: dict | None = None
+    dependencies: dict | None = None
+    order: int = 0
+    origin: str | None = None
 
     @property
     def folder(self):
@@ -366,6 +381,10 @@ class ComponentCode:
     def manifest(self):
         return {
             "source": "__init__.py",
+            **({"origin": self.origin} if self.origin else {}),
+            **({"options": self.options} if self.options else {}),
+            **({"dependencies": self.dependencies} if self.dependencies else {}),
+            **({"order": self.order} if self.order else {}),
             "interface_version": INTERFACE_VERSIONS[self.group],
             "files": {
                 name: hashlib.sha256(content).hexdigest()
@@ -417,6 +436,10 @@ def registered_code(component_dir, group, name):
 
 def instantiate(code):
     component = load_component(code.entry, code.snapshot_files, code.name)
+    if constraint := getattr(component, "requires_puzuo", None):
+        from .registry import check_version
+
+        check_version(constraint, code.name)
     check_interface_version(
         getattr(component, "interface_version", None), code.group, str(code.entry)
     )
@@ -518,10 +541,8 @@ def using_components(code):
 def implementation(group, name):
     if not isinstance(name, str) or not COMPONENT_NAME_PATTERN.fullmatch(name):
         return None
-    selected = _selected.get()
-    if selected is not None:
-        code = selected.get((group, name))
-        return instantiate(code) if code is not None else load_extension(group, name)
+    if code := (_selected.get() or {}).get((group, name)):
+        return instantiate(code)
     if code := registered_code(BUNDLED_COMPONENTS, group, name):
         return instantiate(code)
     return load_extension(group, name)
@@ -574,5 +595,83 @@ def snapshot_components(directory, manifest):
                     f"{path}: component source differs from the saved fingerprint"
                 )
             assets.append((filename, content))
-        code[group, name] = ComponentCode(group, name, root / source, tuple(assets))
+        deps = metadata.get("dependencies")
+        if deps:
+            from .registry import dependency_versions
+
+            if dependency_versions(deps) != deps:
+                raise ValueError(
+                    f"{key}: dependency versions differ from the saved run"
+                )
+        code[group, name] = ComponentCode(
+            group,
+            name,
+            root / source,
+            tuple(assets),
+            metadata.get("options"),
+            deps,
+            metadata.get("order", 0),
+            metadata.get("origin"),
+        )
     return code
+
+
+def selected_codes(group):
+    return tuple(
+        sorted(
+            (
+                code
+                for (kind, _), code in (_selected.get() or {}).items()
+                if kind == group
+            ),
+            key=lambda c: c.order,
+        )
+    )
+
+
+@lru_cache(maxsize=64)
+def _builtin_files(group, name):
+    return registered_code(BUNDLED_COMPONENTS, group, name).snapshot_files
+
+
+def uses_builtin(group, name):
+    """Accelerated paths may bypass only the exact, unconfigured shipped implementation."""
+    selected = selected_codes(group)
+    if not selected:
+        return True
+    code = selected[0]
+    return (
+        len(selected) == 1
+        and code.name == name
+        and not code.options
+        and code.snapshot_files == _builtin_files(group, name)
+    )
+
+
+def plugins(group):
+    for code in selected_codes(group):
+        yield code.name, instantiate(code), dict(code.options or {})
+
+
+def plugin(group, default):
+    selected = next(plugins(group), None)
+    if selected:
+        return selected[1:]
+    return default_plugin(group, default), {}
+
+
+@lru_cache(maxsize=64)
+def default_plugin(group, default):
+    return instantiate(registered_code(BUNDLED_COMPONENTS, group, default))
+
+
+@lru_cache(maxsize=None)
+def bundled_module(group, filename):
+    """Load only the explicitly shipped implementation used by the built-in defaults."""
+    path = BUNDLED_COMPONENTS / group / filename
+    item = python_code(group, path, name=component_names(path)[0])
+    return load_component_module(item.snapshot_files)
+
+
+def bundled_factories(group, filename):
+    return bundled_module(group, filename).module.COMPONENTS

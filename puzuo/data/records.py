@@ -74,10 +74,29 @@ def validate_record(raw, *, tasks=None, spec=None, limits=None):
         raise ValueError("each line must be a JSON object")
     if missing := required - raw.keys():
         raise ValueError(f"missing training fields: {', '.join(sorted(missing))}")
-    if extra := raw.keys() - required - {"stage"}:
+    if (
+        extra := raw.keys()
+        - required
+        - {"stage", "weight", "difficulty", "teacher_logits", "teacher_hidden"}
+    ):
         raise ValueError(f"unexpected training fields: {', '.join(sorted(extra))}")
     if (stage := raw.get("stage")) is not None and not isinstance(stage, str):
         raise ValueError("stage must be a string or null")
+    import math
+
+    for key in ("weight", "difficulty"):
+        if key in raw:
+            value = raw[key]
+            if (
+                type(value) not in (int, float)
+                or not math.isfinite(value)
+                or value < 0
+                or value > 3.4e38
+                or (key == "weight" and value == 0)
+            ):
+                raise ValueError(
+                    f"{key} must be finite and {'positive' if key == 'weight' else 'nonnegative'}"
+                )
     questions, targets = raw["questions"], raw["targets"]
     validate_questions(questions, strict=True, limits=limits, spec=spec, tasks=tasks)
     if not isinstance(targets, dict) or targets.keys() != questions.keys():

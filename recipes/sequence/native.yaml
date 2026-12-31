@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: native-sequence
+types: [sequence]
+data:
+  train: train.jsonl
+  validation: validation.jsonl
+  processors: [token-labels]
+backbone:
+  attention: bidirectional
+decoder:
+  name: crf
+  tags: [O, PER, LOC]
+head: linear
+loss: nll
+training:
+  batch_size: 2
+  gradient_accumulation: 1

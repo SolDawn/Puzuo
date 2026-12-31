@@ -1,13 +1,51 @@
 # Puzuo documentation
 
-[Project overview](../../README.md) · [简体中文](../zh/README.md)
+[Project home](../../README.md) · [Recipes](../../recipes/README.md) · [简体中文](../zh/README.md) · [puzuo.github.io](https://puzuo.github.io/en/)
 
-Run the bundled example from the [quick start](../../README.md#quick-start), or follow the guide for setup details and an explanation of the prediction output. The configuration reference covers adapting the recipe to your own data and hardware.
+Puzuo is an open-source framework for model assembly and training. Start with a [dual encoder for retrieval](networks.md), an [image–text matcher](vision.md) or a [decision model for review](guide.md). Each uses a YAML recipe for assembly, training and export.
 
-| Page | What it covers |
-| --- | --- |
-| [Getting started](guide.md) | Installation, local weights, JSONL, and a complete example |
-| [Configuration](reference.md) | Supported checkpoints, recipe combinations, and training options |
-| [Commands](commands.md) | CLI arguments and outputs |
-| [Components and extensions](components.md) | Core question types and backbones, three project component categories, and component synchronization |
-| [Artifacts and deployment](artifacts.md) | Training runs, checkpoints, and merged models |
+| Your starting point | First step | What to look for |
+| --- | --- | --- |
+| No checkpoint yet | [Run two tiny models on CPU](../../README.md#quick-start) | Compare the two export reports. |
+| Local weights and labels | [Prepare a dataset](guide.md#5-prepare-data) and run `puzuo init` | Preview a real sample before launching training. |
+| A recipe to inspect | Open the [assembly canvas](workbench.md#assembly-canvas) with `puzuo dashboard` | Follow feature shapes and connections into each head. |
+| An existing implementation | [Add a project component](components.md#define-project-components) | Check compatibility with the selected recipe. |
+
+## From recipe to exported model
+
+![A recipe and data produce a training run. Evaluation and export read the same checkpoint. Inference uses the exported directory.](../../.github/assets/puzuo-workflow.svg)
+
+| Goal | Where to start | What to check |
+| --- | --- | --- |
+| Prepare data | [Getting started](guide.md) · [JSONL format](guide.md#5-prepare-data) | Review the document, options and scoring positions in `puzuo check` |
+| Assemble a model | [Layer fusion and task routing](assembly.md) · [Dual towers and graphs](networks.md) · [Image and text models](vision.md) · [Catalog](catalog.md) | Inspect the resolved layers, readout and heads with `puzuo plan` |
+| Plan training | [Training controls](training-export.md) · [Multiple GPUs and recovery](assembly.md#multiple-gpus-and-recovery) | Check devices, trainable parameters, actual batch sizes and peak memory |
+| Check training performance | [Plan and metrics](training-export.md#check-training-performance) · [Reproduce benchmarks](../../benchmarks/README.md#training-execution--训练执行优化) | Check the resolved backend and packed batches. Compare throughput, peak memory and wall time |
+| Compare experiments | [Workbench and sweeps](workbench.md) · [Benchmarks](../../benchmarks/README.md) | Use the same data splits to compare held-out task metrics and training costs |
+| Verify a release | [Formats and limitations](training-export.md#supported-artifacts) · [Write an exporter](components.md#write-an-exporter) · [Artifact layout](artifacts.md) | Check the verification report and run a sample against the reloaded model |
+
+## What each document covers
+
+| Document | For | Content |
+| --- | --- | --- |
+| [architecture.md](architecture.md) | Readers and contributors of the code | Stages from `model.yaml` to inference, source layout, core design and extension points |
+| [guide.md](guide.md) | First-time users | Installation, preparing weights and data, five steps from training to inference, common errors |
+| [reference.md](reference.md) | Writing recipes | Top-level fields, component references, `extends`, and configuration tables for `backbone`, `template`, `readout`, `head`, `data`, `training` and more |
+| [assembly.md](assembly.md) | Building complex models | Layer fusion, projections, task branches, multi-task losses, tuners, sequence decoders, multi-GPU and recovery |
+| [networks.md](networks.md) | Retrieval and multi-branch graphs | Dual towers, cross-model attention, hybrid stacks, graph inputs, retrieval losses and negatives |
+| [vision.md](vision.md) | Image–text tasks | Native Qwen3.5 vision models, image retrieval and fusion, checkpoint and data requirements |
+| [components.md](components.md) | Adding or changing components | Protocols and capability negotiation, component directory resolution, conventions per slot, export plugins |
+| [training-export.md](training-export.md) | Training and delivery | Training strategies, automatic planning, memory tuning, checkpoints, export formats and acceptance checks |
+| [workbench.md](workbench.md) | Using the browser UI | Assembly canvas, checks and analysis, diagram export, training monitoring, LAN access and roles |
+| [artifacts.md](artifacts.md) | Finding output files | Meaning of files in run directories, checkpoints, logs, reports and export directories |
+| [platform.md](platform.md) | Deployment and integration | Diagnostic commands, component pack index, model registry, HTTP serving and inference interfaces |
+| [commands.md](commands.md) | CLI arguments | All subcommands, common options, exit codes and error conventions |
+| [catalog.md](catalog.md) | Built-in components | Generated by `puzuo components docs`: component names, parameters and required capabilities by slot |
+
+Repository docs ship with the framework source for offline reading. The [website](https://puzuo.github.io/en/) keeps its own prose in [`Puzuo/puzuo.github.io/handbook/`](https://github.com/Puzuo/puzuo.github.io/tree/main/handbook), with tutorials and an interactive component library. Keep both languages in sync when updating either.
+
+## Look up settings or add a component
+
+- Look up fields in the [configuration reference](reference.md) and enable editor completion with the [recipe schema](../../puzuo/schemas/model.schema.json). See the [command manual](commands.md) for flags, exit codes and troubleshooting.
+- Inspect a component with `puzuo components show losses/focal`. List combinations with `puzuo components compatible --readout candidate-last`.
+- [Register an implementation locally](components.md) and [package it for other projects](../../examples/component-pack/README.md). [From components to deployment](platform.md) covers contracts, the model registry and HTTP serving.

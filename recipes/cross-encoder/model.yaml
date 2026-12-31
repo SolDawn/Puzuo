@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: cross-encoder
+types: [matching]
+data:
+  train: ../siamese-retrieval/train.jsonl
+  validation: ../siamese-retrieval/validation.jsonl
+network:
+  inputs:
+    - {id: pair, source: prompt, encoder: main}
+  nodes:
+    - {id: context, from: pair, block: pool}
+  output: context
+head: {name: mlp, hidden_size: 64}
+training:
+  batch_size: 4
+  gradient_accumulation: 1

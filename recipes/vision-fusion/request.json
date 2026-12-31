@@ -1,0 +1,12 @@
+{
+  "state": {
+    "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQEAAAjDMMC/52ECvlRA00m9Nr97AAAAAAAAAAAAcNcCtloCPiKwIj4AAAAASUVORK5CYII=",
+    "caption": "A yellow square."
+  },
+  "questions": {
+    "relevant": {
+      "type": "matching",
+      "criteria": "The image matches the caption."
+    }
+  }
+}

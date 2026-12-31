@@ -90,7 +90,7 @@ def joint_prompts(template, state, questions):
             value = option if description is None else describe(description)
             text = (
                 f"{option}: {value}"
-                if kind == "choice" and description is not None
+                if template.tasks[kind].candidate_scoring and description is not None
                 else value
             )
             options.append(

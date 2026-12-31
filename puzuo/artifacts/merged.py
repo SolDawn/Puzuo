@@ -9,7 +9,9 @@ from .deployment import (
     CONFIG_FILE,
     INTEGRITY_FILE,
     PROMPT_FILE,
+    check_destination,
     provenance_path,
+    publish_export,
     write_integrity,
     write_json,
 )
@@ -29,20 +31,20 @@ def save_merged(
     *,
     sample=None,
     device=None,
+    max_shard_size="4GB",
 ):
+    check_destination(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    record = provenance_path(output)
-    if output.name.casefold() == record.parent.name:
-        raise ValueError("the export directory cannot be named provenance")
-    if output.exists() or output.is_symlink() or record.exists() or record.is_symlink():
-        raise FileExistsError(f"export or provenance already exists for {output}")
     with TemporaryDirectory(dir=output.parent, prefix=".export-") as temp:
         staging = Path(temp)
         out = staging / "model"
         backbone.config.puzuo_backbone_dtype = str(
             next(backbone.parameters()).dtype
         ).removeprefix("torch.")
-        backbone.save_pretrained(out, max_shard_size="4GB")
+        backbone.save_pretrained(out, max_shard_size=max_shard_size)
+        from ..core.ensemble import save_auxiliaries
+
+        save_auxiliaries(backbone, out, max_shard_size)
         tokenizer.save_pretrained(out)
         save_head(out, head)
         if code:
@@ -64,19 +66,10 @@ def save_merged(
             DecisionModel(out, device=device, trust_export_code=bool(code)).predict(
                 request
             )
-        pending = staging / "provenance.json"
+        pending = provenance_path(out)
+        pending.parent.mkdir()
         write_json(
             pending,
             {**provenance, "deployment_sha256": file_sha256(out / INTEGRITY_FILE)},
         )
-        record.parent.mkdir(exist_ok=True)
-        stream = record.open("xb")
-        try:
-            with stream:
-                stream.write(pending.read_bytes())
-            if output.exists() or output.is_symlink():
-                raise FileExistsError(f"output already exists: {output}")
-            out.rename(output)
-        except BaseException:
-            record.unlink(missing_ok=True)
-            raise
+        publish_export(out, output)

@@ -4,6 +4,7 @@ import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 import hashlib
+import os
 from pathlib import Path
 import shlex
 import sys
@@ -15,12 +16,14 @@ import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 
 from ..cache import cache_session
+from ..cli.terminal import fields, location, unstyled
 from ..core.backbones import (
     load_backbone,
     resolve_backbone_profile,
     validate_attention_backend,
 )
 from ..core.catalog import component_manifest, using_components
+from ..core.contracts import AssemblyError
 from ..core.heads import head_config
 from ..data.prepared import check_base, read_prepared
 from ..data.splits import prepare_model
@@ -36,7 +39,7 @@ from ..recipe.assembly import (
 from ..recipe.compatibility import validate_training_views
 from ..recipe.configuration import Experiment, file_sha256, lora_options
 from ..recipe.fingerprints import training_runtime
-from ..runs.checkpoints import run_checkpoint
+from ..runs.checkpoints import inherit_best, run_checkpoint
 from ..runs.snapshot import (
     create_run,
     read_definition,
@@ -55,6 +58,7 @@ from .checkpoints import (
     restore_rng,
 )
 from .features import frozen_rows
+from .planning import check_modes, save_plan
 from .sharding import (
     check_full_memory,
     full_memory_budget,
@@ -82,7 +86,7 @@ def initialize_run(definition, base, args, distributed):
     config = definition.experiment.training
     budget = full_memory_budget(config, distributed)
     loaded = None
-    result: tuple[str | None, str | None] = (None, None)
+    result: tuple[str | None, str | dict | None] = (None, None)
     if distributed.rank == 0:
         try:
             prepared = prepare_model(
@@ -91,7 +95,7 @@ def initialize_run(definition, base, args, distributed):
             plan = prepared.assembly
             validation = (
                 prepared.splits["validation"]
-                if config["eval_steps"] is not None
+                if config["eval_steps"] is not None or "best_model" in config
                 else None
             )
             loaded = load_training_data(
@@ -107,9 +111,13 @@ def initialize_run(definition, base, args, distributed):
                 resume_controls=RUN_CONTROLS,
             )
             result = (str(root), None)
+        except AssemblyError as exc:
+            result = (None, exc.report)
         except ASSEMBLY_ERRORS as exc:
             result = (None, str(exc))
     root, error = distributed.broadcast([result])
+    if isinstance(error, dict):
+        raise AssemblyError(error)
     if error is not None:
         raise ValueError(error)
     root = Path(root)
@@ -118,7 +126,7 @@ def initialize_run(definition, base, args, distributed):
         plan = assemble(definition.experiment, base)
         validation = (
             run_split(root, lock, "validation", base=base)
-            if config["eval_steps"] is not None
+            if config["eval_steps"] is not None or "best_model" in config
             else None
         )
         loaded = load_training_data(
@@ -130,7 +138,19 @@ def initialize_run(definition, base, args, distributed):
 
 
 def load_training_data(data, validation_path, plan, base, config):
-    header, rows = read_prepared(data)
+    from ..core.catalog import plugin
+    from .streaming import StreamingRows
+
+    sampler, options = plugin("samplers", "random")
+    streaming = callable(getattr(sampler, "stream", None))
+    if streaming:
+        rows = StreamingRows(data, sampler, options)
+        header = rows.header
+        pairs, kinds = rows.has_pairs, rows.kinds
+    else:
+        header, rows = read_prepared(data)
+        pairs = any(row.pair_length for row in rows.metadata)
+        kinds = {row.kind for row in rows.metadata}
     check_base(base, header)
     share = config["shared_prefix_training"]
     validation_rows = None
@@ -138,10 +158,13 @@ def load_training_data(data, validation_path, plan, base, config):
         _, validation_rows = read_prepared(validation_path, expected=header)
     validate_training_views(
         config,
-        any(row.pair_length for row in rows.metadata),
-        any(plan.template.view_tasks[row.kind].ordered for row in rows.metadata),
+        pairs,
+        any(plan.template.view_tasks[kind].ordered for kind in kinds),
     )
-    if share and any(type(row.material_id) is not int for row in rows.metadata):
+    if share and (
+        isinstance(rows, StreamingRows)
+        or any(type(row.material_id) is not int for row in rows.metadata)
+    ):
         raise ValueError(
             "shared-prefix training requires material IDs in prepared training data"
         )
@@ -187,16 +210,16 @@ def checkpoint_identity(data, base, plan, config, schedule_steps, distributed):
 
 class LogTee:
     def __init__(self, stream, log):
-        self.stream = stream
+        self.terminal = stream
         self.log = log
 
     def write(self, text):
-        self.log.write(text)
-        return self.stream.write(text)
+        self.log.write(unstyled(text))
+        return self.terminal.write(text)
 
     def flush(self):
         self.log.flush()
-        self.stream.flush()
+        self.terminal.flush()
 
     def isatty(self):
         return False
@@ -224,7 +247,11 @@ def restore_training_progress(
         schedule_config["gradient_accumulation"],
         total_steps,
     )
-    if sharded:
+    if schedule_config.get("parallelism") == "deepspeed":
+        from .zero import restore
+
+        restore(path, optimizer, scheduler, state)
+    elif sharded:
         restore_sharded(path, decider, optimizer, scheduler, state)
     else:
         restore_checkpoint(
@@ -233,7 +260,12 @@ def restore_training_progress(
     restore_rng(state["rng"][distributed.rank], distributed.device)
     if distributed.rank == 0:
         print(
-            f"Resuming at step={progress.steps} epoch={progress.epoch + 1} batch={progress.batches_seen}",
+            fields(
+                "Resume",
+                f"step {progress.steps}",
+                f"epoch {progress.epoch + 1}",
+                f"batch {progress.batches_seen}",
+            ),
             flush=True,
         )
     return progress
@@ -263,26 +295,25 @@ def agreed_training_backend(plan, config, distributed):
     return backend, amp
 
 
-def train_run(args, base, config, distributed, root, plan, loaded, reporter, saved):
-    data, header, rows, validation_rows = loaded
-    if distributed.device.type == "cuda":
-        torch.cuda.reset_peak_memory_stats(distributed.device)
-    setup_started = monotonic()
-    backend, amp = agreed_training_backend(plan, config, distributed)
-    decider, pissa_seconds = build_training_model(
-        plan, base, header, config, distributed, backend, amp, root, args.resume
-    )
-    model_setup_seconds = monotonic() - setup_started
-    sharded = use_fsdp(config, distributed.world)
-    fsdp_mixed_precision = shard_decider(decider, config, amp=amp) if sharded else False
-    optimizer, trainable = training_optimizer(decider, config)
+def feature_loader(decider, plan, saved, base, distributed, backend, header):
+    from ..core.ensemble import attach
+
+    def with_auxiliaries(model):
+        return attach(
+            model,
+            plan.spec,
+            distributed.device,
+            expected=saved.get("auxiliary_weights"),
+        )
+
+    with_auxiliaries(decider.backbone)
 
     def frozen_backbone(selected_backend=backend):
         if decider.backbone is not None and selected_backend == backend:
             return decider.backbone
         devices = [distributed.device] if distributed.device.type == "cuda" else []
         with torch.random.fork_rng(devices=devices):
-            return (
+            return with_auxiliaries(
                 load_backbone(
                     base,
                     distributed.device,
@@ -294,8 +325,35 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
                 .requires_grad_(False)
             )
 
+    return frozen_backbone
+
+
+def train_run(args, base, config, distributed, root, plan, loaded, reporter, saved):
+    data, header, rows, validation_rows = loaded
+    if distributed.device.type == "cuda":
+        # Frozen backbones may reach this point before allocating a CUDA tensor.
+        torch.cuda.init()
+        torch.cuda.reset_peak_memory_stats(distributed.device)
+    setup_started = monotonic()
+    backend, amp = agreed_training_backend(plan, config, distributed)
+    decider, pissa_seconds = build_training_model(
+        plan, base, header, config, distributed, backend, amp, root, args.resume
+    )
+    from .distillation import selected
+
+    decider.supervisor = selected(plan, header, config, distributed.device)
+    if config.get("compile"):
+        decider.compile(dynamic=True)
+    model_setup_seconds = monotonic() - setup_started
+    sharded = use_fsdp(config, distributed.world)
+    fsdp_mixed_precision = shard_decider(decider, config, amp=amp) if sharded else False
+    optimizer, trainable = training_optimizer(decider, config)
+
+    frozen_backbone = feature_loader(
+        decider, plan, saved, base, distributed, backend, header
+    )
     reused = validation_reused = feature_seconds = None
-    if config["trainable"] == "head":
+    if config["trainable"] == "head" and not plan.template.network_inputs:
         started = monotonic()
         rows, reused = frozen_rows(
             saved, plan, rows, backend, amp, distributed, frozen_backbone
@@ -314,11 +372,17 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
             )
         feature_seconds = monotonic() - started
     model = decider
-    if distributed.world > 1 and not sharded:
+    zero = config.get("parallelism") == "deepspeed"
+    if distributed.world > 1 and not sharded and not zero:
         model = DistributedDataParallel(
             decider,
             device_ids=[distributed.local_rank],
             broadcast_buffers=False,
+            find_unused_parameters=bool(
+                getattr(decider.head, "task_scorers", None)
+                or getattr(decider.head, "feature_layers", None)
+                or plan.template.network_inputs
+            ),
             gradient_as_bucket_view=True,
         )
     state = read_checkpoint(args.resume) if args.resume is not None else None
@@ -330,6 +394,7 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
         )
     )
     schedule_config = {**config, **batching}
+    args.retry_config = schedule_config
     fallback = config if batching else None
     total_steps, batch_counts, epoch_steps, scheduler, schedule_steps = (
         training_schedule(
@@ -342,23 +407,17 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
             fallback=fallback,
         )
     )
-    if distributed.rank == 0:
-        print(
-            f"batch_size={schedule_config['batch_size']} accumulation={schedule_config['gradient_accumulation']} "
-            f"questions={len(rows)} epochs={config['epochs']} steps={total_steps} world_size={distributed.world} "
-            f"trainable_parameters={sum(p.numel() for p in trainable)}",
-            flush=True,
-        )
-        if batching:
-            print(
-                f"Automatic batching: up to {batching['max_batch_tokens']} tokens per microbatch",
-                flush=True,
-            )
+    if zero:
+        from .zero import initialize
+
+        model = initialize(decider, optimizer, schedule_config, distributed)
     identity = None
     if args.resume or config["save_total_limit"]:
         identity = checkpoint_identity(
             data, base, plan, config, schedule_steps, distributed
         )
+        if decider.supervisor:
+            identity["teachers"] = decider.supervisor.identity
         identity.update(
             attention_backend=backend,
             bf16_autocast=amp,
@@ -376,11 +435,15 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
             schedule_config,
             total_steps,
             decider,
-            optimizer,
+            model if zero else optimizer,
             scheduler,
             sharded,
             distributed,
         )
+        if progress.selection and (
+            progress.steps < total_steps or progress.selection["step"] != progress.steps
+        ):
+            distributed.on_primary(lambda: inherit_best(root, args.resume, progress))
         del state
 
     template = plan.template
@@ -392,10 +455,19 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
         with_pairs=bool(config["choice_consistency_weight"]),
         attention=header["attention"],
         tasks=template.view_tasks,
-        attention_backend=config["attention_backend"],
+        attention_backend=backend,
+        # Partial sharing saves activations but can cost latency with masked SDPA.
+        # Keep it for memory-first planning or an explicit manual packing request.
+        allow_prefix_split=config.get("optimize_for") in (None, "memory"),
         shared_prefix_limit=config["shared_prefix_max_tokens"]
         if config["shared_prefix_training"]
         else None,
+    )
+    from ..core.catalog import plugin
+
+    collator, collator_options = plugin("collators", "dynamic")
+    collate_rows = partial(
+        collator.collate, build=collate_rows, options=collator_options
     )
     session = TrainingSession(
         model,
@@ -419,17 +491,40 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
         decider,
         reporter,
     )
-    parallelism = "fsdp" if sharded else "ddp" if distributed.world > 1 else "single"
+    parallelism = (
+        f"zero-{config.get('zero_stage', 2)}"
+        if zero
+        else "fsdp"
+        if sharded
+        else "ddp"
+        if distributed.world > 1
+        else "single"
+    )
+    progress.micro_limit = getattr(args, "micro_limit", None) or progress.micro_limit
+    args.micro_limit = progress.micro_limit
+    session.reporter = reporter
+    # A smaller physical batch changes the negative set for contrastive losses.
+    args.retry_unsafe = bool(
+        session.feedback or decider.train_embeddings or decider.retrieval.indices
+    )
     if reporter:
+        save_plan(
+            args,
+            root,
+            schedule_config,
+            distributed,
+            backend,
+            amp,
+            parallelism,
+            progress,
+        )
         report_training_start(
             reporter,
             progress,
             total_steps,
             parallelism,
-            config,
-            backend,
-            amp,
             session,
+            amp,
             fsdp_mixed_precision,
             reused,
             validation_reused,
@@ -438,19 +533,19 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
             validation_rows,
         )
     try:
+        session.event("start", step=progress.steps, root=str(root))
         session.fit(rows, collate_rows, progress, total_steps, recorder.step_finished)
         by_task = session.task_metrics()
         recorder.checkpoint(progress, final=True)
     finally:
-        recorder.close()
+        try:
+            recorder.close()
+        finally:
+            session.event("end", step=progress.steps)
     peak, peaks = peak_allocations(distributed)
     summary = {}
     if reporter:
         policy = session.recompute
-        print(
-            f"Local batches={policy.batches} shared_prefix_batches={policy.packed_batches} "
-            f"recomputed_batches={policy.recomputed_batches} peak_allocated_bytes={peak}"
-        )
         elapsed = monotonic() - reporter.start_time
         train_seconds = (
             elapsed - reporter.validation_seconds - recorder.checkpoint_seconds
@@ -461,7 +556,12 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
             else 0.0
         )
         summary = dict(
+            best=progress.selection,
+            paused=recorder.paused,
+            run_questions=progress.examples_seen - reporter.start_questions,
             parallelism=parallelism,
+            device=str(distributed.device),
+            world_size=distributed.world,
             trainable=config["trainable"],
             backend=backend,
             optimize_for=config.get("optimize_for"),
@@ -471,6 +571,9 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
             checkpoint_seconds=recorder.checkpoint_seconds,
             model_setup_seconds=model_setup_seconds,
             optimizer_steps_seconds=session.optimizer_steps_seconds,
+            timings=session.timings if session.profile else None,
+            available_bytes=session.available_bytes,
+            forward_tokens=progress.forward_tokens,
             batch_seconds=session.batch_seconds,
             batch_size=schedule_config["batch_size"],
             gradient_accumulation=schedule_config["gradient_accumulation"],
@@ -491,17 +594,23 @@ def train_run(args, base, config, distributed, root, plan, loaded, reporter, sav
             recomputed_batches=policy.recomputed_batches,
             peak_allocated_bytes=peak,
             peak_allocated_bytes_by_rank=peaks,
-            trainable_parameters=sum(p.numel() for p in trainable),
+            trainable_parameters=sum(
+                getattr(p, "ds_numel", p.numel()) for p in trainable
+            ),
         )
     remaining_limit = min(sum(epoch_steps), schedule_steps or sum(epoch_steps))
     if (
         config["save_total_limit"]
         and distributed.world == 1
+        and not (progress.selection and progress.selection["stopped"])
         and progress.steps < remaining_limit
     ):
         print(
-            f"Continue training: puzuo train --resume {shlex.quote(str(root))} "
-            f"--max-steps {remaining_limit} --device {distributed.device}"
+            fields(
+                "Continue",
+                f"puzuo train --resume {shlex.quote(location(root))} "
+                f"--max-steps {remaining_limit} --device {distributed.device}",
+            )
         )
     return progress.steps, summary
 
@@ -537,7 +646,7 @@ def resume_snapshot(args, parent, saved, base, config, distributed, code):
     train = run_split(parent, saved, "train", base=base)
     validation = (
         run_split(parent, saved, "validation", base=base)
-        if config["eval_steps"]
+        if config["eval_steps"] is not None or "best_model" in config
         else None
     )
     loaded = load_training_data(train, validation, plan, base, config)
@@ -572,38 +681,33 @@ def run_training(args, base, config, distributed, initialized, started):
     preparation_seconds = monotonic() - started
 
     def run(reporter):
+        args.retry_root = root
         step, summary = train_run(
             args, base, config, distributed, root, plan, loaded, reporter, saved
         )
+        args.retry_config = {}
         export_started = monotonic()
+        exported = None
+        paused = distributed.broadcast([summary.get("paused")])
+        status = "paused" if paused else "completed"
         try:
-            if config["export_on_finish"]:
-
-                def export():
-                    _, checkpoint = run_checkpoint(root)
-                    try:
-                        export_checkpoint(
-                            checkpoint,
-                            base,
-                            root / "export",
-                            distributed.device,
-                            saved,
-                            plan.component_code,
-                            include_component_code=config.get(
-                                "export_include_component_code", False
-                            ),
-                        )
-                    except ASSEMBLY_ERRORS as exc:
-                        raise RuntimeError(
-                            f"checkpoint saved; export failed: {exc}. Retry with puzuo export {root}"
-                        ) from exc
-
+            if config["export_on_finish"] and not paused:
+                if reporter:
+                    reporter.phase = "export"
+                    reporter.record("export_started", step)
                 distributed.on_primary(export)
+                exported = str(root / "export")
+                if reporter:
+                    reporter.record("export_completed", step, path=exported)
+        except (Exception, KeyboardInterrupt):
+            status = "export_failed"
+            raise
         finally:
             if reporter:
-                reporter.record(
-                    "training_summary",
+                reporter.summary(
                     step,
+                    status=status,
+                    export=exported,
                     **summary,
                     preparation_seconds=preparation_seconds,
                     export_seconds=monotonic() - export_started
@@ -611,53 +715,169 @@ def run_training(args, base, config, distributed, initialized, started):
                     else 0.0,
                     total_seconds=monotonic() - started,
                 )
-
-    if distributed.rank == 0:
-        with (
-            (root / "logs" / "train.log").open(
-                "x", encoding="utf-8", buffering=1
-            ) as log,
-            (root / "logs" / "metrics.jsonl").open(
-                "x", encoding="utf-8", buffering=1
-            ) as metrics_file,
-        ):
-            reporter = TrainingReporter(
-                sys.stderr, log, metrics_file, config["logging_steps"]
+        if reporter:
+            reporter.record(
+                "run_paused" if paused else "run_completed",
+                step,
+                checkpoint=reporter.checkpoint_path,
+                export=exported,
             )
-            with (
-                redirect_stdout(LogTee(sys.stdout, log)),
-                redirect_stderr(LogTee(sys.stderr, log)),
-            ):
-                print(
-                    f"Training {saved['name']} v{saved['version']} on {distributed.device}  |  {root}"
-                )
-                print(
-                    f"Backbone: {plan.profile['model_type']}  |  Readout: {plan.template.readout}  |  Head: {head_config(plan.spec)['type']}"
-                )
-                try:
-                    run(reporter)
-                except ASSEMBLY_ERRORS as exc:
-                    print(f"error: {exc}", file=log)
-                    raise
-                finally:
-                    reporter.clear()
-    else:
+
+    def export():
+        _, checkpoint = run_checkpoint(root, best="best_model" in config)
+        try:
+            export_checkpoint(
+                checkpoint,
+                base,
+                root / "export",
+                distributed.device,
+                saved,
+                plan.component_code,
+                include_component_code=config.get(
+                    "export_include_component_code", False
+                ),
+            )
+        except ASSEMBLY_ERRORS as exc:
+            raise RuntimeError(
+                f"checkpoint saved; export failed: {exc}. Retry with puzuo export {root}"
+            ) from exc
+
+    if distributed.rank != 0:
         run(None)
+        return
+    logs = root / "logs"
+    with (
+        (logs / "train.log").open("x", encoding="utf-8", buffering=1) as log,
+        (logs / "metrics.jsonl").open(
+            "x", encoding="utf-8", buffering=1
+        ) as metrics_file,
+        (logs / "events.jsonl").open("x", encoding="utf-8", buffering=1) as events,
+    ):
+        reporter = TrainingReporter(
+            sys.stderr,
+            log,
+            metrics_file,
+            events,
+            run_id=saved["run_id"],
+            interval=config["logging_steps"],
+        )
+        with (
+            redirect_stdout(LogTee(sys.stdout, log)),
+            redirect_stderr(LogTee(sys.stderr, log)),
+        ):
+            try:
+                reporter.begin(
+                    root, saved, base, distributed.device, preparation_seconds
+                )
+                from ..runs.health import heartbeat
+
+                with heartbeat(root, reporter):
+                    run(reporter)
+            except (Exception, KeyboardInterrupt) as exc:
+                reporter.failed(exc)
+                raise
+            finally:
+                reporter.clear()
 
 
 @cache_session()
 def train(args):
+    from .planning import recover_oom
+    import gc
+
+    attempt = 0
+    while True:
+        try:
+            return train_once(args)
+        except RuntimeError as exc:
+            config = getattr(args, "retry_config", {})
+            if (
+                not (
+                    isinstance(exc, torch.cuda.OutOfMemoryError)
+                    or "out of memory" in str(exc).lower()
+                )
+                or getattr(args, "retry_unsafe", False)
+                or not config.get("oom_retries")
+                or int(os.environ.get("WORLD_SIZE", "1")) > 1
+                or config["batch_size"] == 1
+            ):
+                raise
+            if not recover_oom(args, config, attempt + 1):
+                raise
+        attempt += 1
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+def recover_launch(args):
+    """Look only at runs created by this elastic job, newest complete state first."""
+    from ..recipe.pipeline import overrides
+    from ..runs.checkpoints import checkpoint_directories, latest_resumable
+
+    launch_id = os.getenv("TORCHELASTIC_RUN_ID")
+    if (
+        not launch_id
+        or launch_id == "none"
+        or (
+            int(os.getenv("TORCHELASTIC_RESTART_COUNT", "0")) < 1
+            and not (
+                getattr(args, "run_id", None) == launch_id
+                and getattr(args, "max_restarts", 0)
+            )
+        )
+    ):
+        return
+    if args.model:
+        model, _ = load_model_inputs(args.model, changes=overrides(args.settings))
+        output = model.experiment.output_dir
+    elif args.resume:
+        output = run_checkpoint(args.resume, best=args.best)[0].parent
+    else:
+        return
+    roots = [
+        root
+        for root in output.glob("v*")
+        if root.name[1:].isdigit() and root.is_dir() and not root.is_symlink()
+    ]
+    for root in sorted(roots, key=lambda path: int(path.name[1:]), reverse=True):
+        try:
+            saved = read_definition(root)
+        except (OSError, ValueError):
+            continue
+        if saved.get("launch_id") != launch_id:
+            continue
+        if path := latest_resumable(
+            reversed(checkpoint_directories(root / "checkpoints"))
+        ):
+            args.resume = path
+            args.best = False
+            if os.environ.get("RANK", "0") == "0":
+                print(f"Recovering distributed training from {path}", file=sys.stderr)
+            return
+
+
+def train_once(args):
     started = monotonic()
+    recover_launch(args)
+    best = getattr(args, "best", False)
+    if best and not args.resume:
+        raise ValueError("--best requires --resume RUN")
+    if args.model is None and getattr(args, "settings", None):
+        raise ValueError(
+            "--set requires a recipe. Snapshot resume uses the saved settings."
+        )
     if args.resume is not None:
-        parent, args.resume = run_checkpoint(args.resume)
+        parent, args.resume = run_checkpoint(args.resume, best=best)
         identity = read_definition(parent)
         code = run_components(parent, identity)
     if args.model is None:
         if not args.resume:
             raise ValueError("provide a model YAML or --resume RUN")
         config = apply_training_overrides(dict(identity["training"]), args)
+        args.retry_config = config
         base = run_base(identity, args.base)
         with using_components(code), DistributedRun.start(args.device) as distributed:
+            check_modes(config, distributed.world)
             initialized = resume_snapshot(
                 args, parent, identity, base, config, distributed, code
             )
@@ -665,8 +885,24 @@ def train(args):
     else:
         if args.base:
             raise ValueError("--base applies to snapshot resume without a model YAML")
-        definition, base = load_model_inputs(args.model)
+        from ..recipe.pipeline import overrides
+
+        definition, base = load_model_inputs(
+            args.model, changes=overrides(getattr(args, "settings", None))
+        )
+        from .planning import auto_trials
+
+        if auto_trials(args, definition.experiment.training):
+            definition, base = load_model_inputs(
+                args.model, changes=overrides(args.settings)
+            )
         config = apply_training_overrides(definition.experiment.training, args)
+        args.retry_config = config
+        if os.environ.get("PUZUO_PROFILE") == "1":
+            config.update(save_total_limit=0, eval_steps=None, export_on_finish=False)
+            config.pop("best_model", None)
+            config.pop("early_stopping", None)
+            definition.experiment.data_files["validation"] = None
         if (
             args.resume
             and component_manifest(definition.experiment.component_code)
@@ -679,9 +915,24 @@ def train(args):
             using_components(definition.experiment.component_code),
             DistributedRun.start(args.device) as distributed,
         ):
+            check_modes(config, distributed.world)
             initialized = initialize_run(definition, base, args, distributed)
             run_training(args, base, config, distributed, initialized, started)
-    return initialized[0] if distributed.rank == 0 else None
+    # Each native CLI launcher must receive one run path, even on a host
+    # where elastic rendezvous did not assign global rank zero.
+    local_leader = os.getenv("PUZUO_LAUNCHED") and distributed.local_rank == 0
+    return initialized[0] if distributed.rank == 0 or local_leader else None
+
+
+def diagnose_recipe(args, report, overrides):
+    from ..cli.diagnostics import print_diagnostics
+
+    print_diagnostics(
+        report,
+        args.model,
+        command="Train",
+        overrides={f"training.{key}": value for key, value in overrides.items()},
+    )
 
 
 def main(argv=None, *, prog=None):
@@ -689,11 +940,22 @@ def main(argv=None, *, prog=None):
 
     parser = train_arguments(prog)
     args = parser.parse_args(argv) if not isinstance(argv, argparse.Namespace) else argv
+    overrides = {
+        k: getattr(args, k)
+        for k in ("max_steps", "save_steps", "eval_steps")
+        if getattr(args, k) is not None
+    }
     try:
         with redirect_stdout(sys.stderr):
             root = train(args)
         if root is not None:
             print(root)
+    except AssemblyError as exc:
+        if not args.model or args.resume:
+            parser.error(str(exc))
+        if int(os.environ.get("RANK", "0")) == 0:
+            diagnose_recipe(args, exc.report, overrides)
+        parser.exit(2)
     except ASSEMBLY_ERRORS as exc:
         parser.error(str(exc))
 

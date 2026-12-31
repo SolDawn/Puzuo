@@ -4,6 +4,7 @@ from importlib.metadata import distribution
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sysconfig
 from tempfile import TemporaryDirectory
@@ -13,9 +14,24 @@ from packaging.requirements import Requirement
 
 
 class InstalledWheelTests(unittest.TestCase):
+    def test_package_description_works_outside_github(self):
+        metadata = distribution("puzuo").metadata
+        self.assertEqual(metadata["Description-Content-Type"], "text/markdown")
+        self.assertIn("model assembly and training", metadata["Summary"].lower())
+        description = metadata["Description"]
+        self.assertIn("模型组装与训练框架", description)
+        self.assertIn("puzuo init", description)
+        links = re.findall(r'\]\(([^)]+)\)|(?:href|src)="([^"]+)"', description)
+        self.assertTrue(links)
+        for markdown, html in links:
+            self.assertTrue((markdown or html).startswith("https://"), markdown or html)
+
     def test_default_install_includes_the_model_runtime(self):
         package = distribution("puzuo")
-        self.assertEqual(package.metadata.get_all("Provides-Extra"), ["dev"])
+        self.assertEqual(
+            package.metadata.get_all("Provides-Extra"),
+            ["parquet", "lowbit", "deepspeed", "onnx", "dev"],
+        )
         requirements = [Requirement(value) for value in package.requires]
         runtime = {
             req.name.lower()
@@ -35,6 +51,17 @@ class InstalledWheelTests(unittest.TestCase):
             }
             <= runtime
         )
+
+    def test_runtime_excludes_affected_dependency_versions(self):
+        requirements = {
+            req.name.lower(): req.specifier
+            for req in map(Requirement, distribution("puzuo").requires)
+        }
+        self.assertNotIn("0.20.0", requirements["peft"])
+        self.assertNotIn("2.12.1", requirements["torch"])
+        self.assertNotIn("5.24.1", requirements["transformers"])
+        for name in ("peft", "torch", "torchao", "transformers"):
+            self.assertIn(distribution(name).version, requirements[name])
 
     def test_installed_components_starters_and_backbones(self):
         from puzuo.core.component_manifest import DEFAULT_COMPONENT_FILES
@@ -56,9 +83,17 @@ class InstalledWheelTests(unittest.TestCase):
             },
             DEFAULT_COMPONENT_FILES,
         )
-        for folder in ("starters", "schemas"):
+        for folder in ("starters", "schemas", "dashboard/static"):
             for path in (source / folder).rglob("*"):
-                if path.is_file() and path.suffix in {".py", ".jinja", ".json"}:
+                if path.is_file() and path.suffix in {
+                    ".py",
+                    ".jinja",
+                    ".json",
+                    ".js",
+                    ".css",
+                    ".html",
+                    ".svg",
+                }:
                     self.assertTrue(
                         (installed / path.relative_to(source)).is_file(),
                         path.relative_to(source),
@@ -80,6 +115,9 @@ class InstalledWheelTests(unittest.TestCase):
                     stdout=subprocess.PIPE,
                 ).stdout
 
+            help_text = run("--help")
+            self.assertIn("模型组装与训练框架", help_text)
+            self.assertIn("A Framework for Model Assembly and Training", help_text)
             defaults = {
                 (row["group"], row["name"])
                 for row in json.loads(run("components", "list", "--json"))
@@ -91,6 +129,14 @@ class InstalledWheelTests(unittest.TestCase):
                     ("templates", "independent"),
                     ("templates", "joint"),
                     ("labels", "standard"),
+                    ("fusions", "weighted-sum"),
+                    ("blocks", "cross-attention"),
+                    ("blocks", "mamba"),
+                    ("blocks", "moe"),
+                    ("projectors", "linear"),
+                    ("distillers", "kl"),
+                    ("samplers", "online-hard"),
+                    ("types", "sequence"),
                 }
                 <= defaults,
                 defaults,
@@ -104,12 +150,15 @@ class InstalledWheelTests(unittest.TestCase):
                 },
                 dict.fromkeys(
                     (
+                        "weighted-mean",
+                        "question-max",
+                        "attention-pooling",
                         "question-mean",
                         "question-last",
                         "question-anchor",
                         "candidate-last",
                     ),
-                    "core",
+                    "bundled",
                 ),
             )
             heads = {name for group, name in defaults if group == "heads"}
@@ -137,7 +186,7 @@ class InstalledWheelTests(unittest.TestCase):
                     and row["name"] == "custom-head"
                     and row["path"]
                     == str(Path(directory, "components/heads/custom_head.py"))
-                    and "source" not in row
+                    and row["source"] == "project"
                     for row in rows
                 )
             )
@@ -148,7 +197,20 @@ class InstalledWheelTests(unittest.TestCase):
                 )
             }
             self.assertTrue(
-                {"llama", "qwen2", "qwen3", "qwen3_5_text"} <= backbones, backbones
+                {
+                    "llama",
+                    "qwen2",
+                    "qwen3",
+                    "qwen3_5_text",
+                    "qwen2_moe",
+                    "qwen3_next",
+                    "qwen3_5_moe_text",
+                    "roberta",
+                    "xlm-roberta",
+                    "token_table",
+                }
+                <= backbones,
+                backbones,
             )
 
 

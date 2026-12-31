@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "releases": [
+    {
+      "package": "puzuo-example-metrics",
+      "version": "1.0.0",
+      "requires_puzuo": ">=1,<2",
+      "summary": "Mean probability mass assigned to accepted answers, with optional hard-example filtering.",
+      "project": "examples/component-pack",
+      "sources": {"lab": ["metrics/accepted_mass"]}
+    }
+  ]
+}

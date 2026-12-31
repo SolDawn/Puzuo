@@ -2,6 +2,7 @@
 
 import json
 import math
+from .tasks import BINARY_VIEW, CategoricalTask
 
 
 def describe(value):
@@ -31,7 +32,7 @@ def expand_pointwise(request, *, max_options=None, tasks=None, spec=None, limits
                 wire_key += "_"
             choice_map[key] = wire_key
             expanded[wire_key] = {
-                "type": "noul",
+                "type": BINARY_VIEW,
                 "instructions": question.get("instructions"),
                 "_candidate": {
                     "key": key,
@@ -77,7 +78,7 @@ def deployment_views(request, strategy, template):
         raise ValueError("_candidate is reserved for generated pointwise views")
     if strategy == "pointwise":
         validate_choice_strategy(strategy, template.tasks)
-        if "noul" not in template.view_tasks:
+        if BINARY_VIEW not in template.view_tasks:
             raise ValueError(
                 "this single-option head has no binary rows; configure pointwise scoring before training"
             )
@@ -108,9 +109,15 @@ def restore_choices(
         kind = question["type"]
         task = resolve_task(kind) if tasks is None else tasks[kind]
         keys, descriptions = task.options(question.get("criteria"), spec or {})
-        values = [candidate_logit(answers[choices[qid][key]]["noul"]) for key in keys]
+        values = [
+            candidate_logit(answers[choices[qid][key]][BINARY_VIEW]) for key in keys
+        ]
         temp = (temperatures or {}).get(kind, 1.0)
-        if tasks is None and kind == "choice":
+        if (
+            tasks is None
+            and getattr(task.probabilities, "__func__", None)
+            is CategoricalTask.probabilities
+        ):
             peak = max(values)
             weights = [math.exp((v - peak) / temp) for v in values]
             total = math.fsum(weights)

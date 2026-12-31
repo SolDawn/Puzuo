@@ -80,6 +80,7 @@ class RowInfo:
     pair_length: int
     joint_group: tuple[int, int] | None = None
     shared_prefix_length: int = 0
+    difficulty: float = 0.0
 
 
 def file_identity(source):
@@ -185,6 +186,15 @@ def view_length(view, prefix_size, attention):
     ):
         raise ValueError("expected nonempty token IDs")
     length += len(tokens)
+    if "stream_lengths" in view:
+        sizes = view["stream_lengths"]
+        if (
+            not isinstance(sizes, list)
+            or any(type(n) is not int or n < 0 for n in sizes)
+            or sizes.count(0) > len(view.get("media", {}))
+            or sum(sizes) != length
+        ):
+            raise ValueError("invalid network stream lengths")
     prefix = view.get("prefix_length", 0)
     if type(prefix) is not int or (
         prefix != 0
@@ -198,13 +208,20 @@ def view_length(view, prefix_size, attention):
 def row_info(row, prefix_size, header, tasks, candidate):
     kind, count = row["type"], row["num_options"]
     label = row["target"]
-    targets = label if isinstance(label, list) else [label]
     task = tasks.get(kind)
+    if getattr(task, "output_kind", None) == "scalar":
+        import math
+
+        if type(label) is not float or not math.isfinite(label):
+            raise ValueError("invalid prepared scalar")
+        targets = [0]
+    else:
+        targets = label if isinstance(label, list) else [label]
     if (
         task is None
         or not option_count_is_valid(task, count)
         or count > len(header["head_rows"][kind])
-        or not targets
+        or (not targets and not getattr(task, "allow_empty", False))
         or (
             (not task.accepts_multiple_targets or task.ordered)
             and isinstance(label, list)
@@ -270,6 +287,7 @@ def row_info(row, prefix_size, header, tasks, candidate):
         pair_length,
         joint_group,
         shared,
+        row.get("difficulty", 0.0),
     )
 
 

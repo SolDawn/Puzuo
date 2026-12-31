@@ -1,19 +1,101 @@
 # Changelog
 
+## 1.0.0
+
+Puzuo is a framework for model assembly and training. This release brings dual-encoder retrieval, image–text matching and multi-task decision models into the same YAML workflow.
+
+### Fixes and diagnostics
+
+- Keep PCGrad projections consistent across microbatches by tracking shared parameters and using a fixed task order. Preserve sentence boundaries during online CRF distillation.
+- Set an independent regression tolerance with `export.verify.max_prediction_drift`. Show affected recipe fields in more diagnostics and list available components once per name.
+
+### Documentation and CLI
+
+- Add bilingual installation paths and a standalone PyPI guide. Keep the CLI focused on actionable diagnostics by filtering known TorchAO docstring and enum registration notices.
+
+### Dependencies, offline loading and exporters
+
+- Require Python 3.11+, PyTorch 2.13 or 2.14, TorchAO 0.18, PEFT 0.21 or 0.22 and Transformers 5.25.1–5.27. Reinstall compiled CUDA extensions when changing PyTorch versions. See the [upgrade notes](docs/en/guide.md#2-installation).
+- Keep local model loading, INT8 export and Hugging Face verification offline by disabling automatic Hub kernel downloads. Explicit local attention backends remain available.
+- Register native, portable and checkpoint exporters through one catalog. Select project exporters from recipes, CLI, Python and the dashboard. Verify portable logits before publishing.
+- Extend HF and ONNX classification export to BERT, DistilBERT, ELECTRA, RoBERTa and XLM-R, joint anchors, MLP heads and sequential projections. Add a [TorchScript example](examples/exporter/components/exporters/traced.py).
+
+### Training execution and encoders
+
+- Pack shared prefixes using the resolved attention backend. Add optional Triton mask construction, memory-oriented SDPA splitting and [reproducible H100 measurements](benchmarks/README.md#training-execution--训练执行优化).
+- Reuse identical text streams on an evaluation-mode encoder, estimate graph output memory and reduce frozen-feature cache reads.
+- Respect padded token budgets and balance estimated work across ranks. Check training-state integrity before automatic recovery and avoid splitting batch-dependent objectives on OOM.
+- Add ELECTRA and DistilBERT encoders. Reuse unchanged weight digests within a single export.
+
+### Multimodal models, graphs and checks
+
+- Add typed feature streams, input transforms and frozen modality encoders. Train, export and evaluate native Qwen3.5 image-text decisions, dual-tower image retrieval and cross-modal fusion. Edit image inputs and attach a PNG or JPEG in the workbench.
+- Add RoPE, grouped-query attention, SwiGLU, convolution and gated fusion blocks with graph checks. Include TextCNN, GQA encoder and local/global fusion recipes.
+- Train shared towers with multi-positive InfoNCE, hard negatives and pairwise contrastive losses. Compare retrieval and cross-encoder scoring on the same matching data.
+- Batch similar streams on shared encoders and accelerate selective scans with optional Triton kernels. Extract a compact frozen embedding table from local safetensors, including Qwen4 MoE with its compatibility tokenizer.
+- Add causal Qwen2 MoE, Qwen3-Next and Qwen3.5 MoE text adapters, plus RoBERTa and XLM-R encoders.
+- Build dual towers, cross-model attention and hybrid stacks in YAML or on the assembly canvas. Validate connections and widths, share or repeat blocks, and encode individual towers from native exports.
+- Breaking change. Check reports no longer include `alternatives` or `coverage.alternative_verification`. Read `conflicts` for diagnostics. Component discovery exposes `compatible`, `unavailable` and `diagnostics` without generating edits.
+- Preview unsaved drafts in the workbench, distinguish direct conflicts from downstream effects and jump to the affected YAML lines. Training checks the draft before asking to save changes.
+- Check training and export compatibility before allocating model weights. Report missing averaging state, insufficient checkpoint retention and unsupported adapter formats.
+- Preserve scientific notation and caller-owned recipe settings across checks and overrides. Reject conflicting parent and child overrides.
+- Count unique overlaps for each pair of splits and compare targets using the selected task implementation.
+- Honor explicit verification and bundle overrides in the CLI, Python and workbench. Run bundled samples once and roll back export provenance if publication fails.
+
+### Reporting, tagging and package tools
+
+- Group repeated loss spikes in the terminal while retaining every event and reporting counts in the training summary.
+- Inspect unsaved architectures with tensor widths, per-stage parameter counts, memory estimates and an SVG diagram.
+- Add single-pass word tagging, independent and linear-chain CRF decoders, exact marginal probabilities and optional Viterbi decoding.
+- Browse a local release index, verify pinned wheels and check installed packs for compatible upgrades.
+- Add full-run Qwen3-4B stability checks and native word-tagging comparisons.
+
+### Workbench, component packs and benchmarks
+
+- Edit layer selection, reorder projectors and connect per-task heads and losses in the dashboard with live validation and undo.
+- Build, inspect and install trusted component wheels locally with SHA-256 verification and recipe source pins.
+- Add reproducible two-seed training and held-out evaluation for SMS spam, Chinese hotel sentiment and WNUT binary token detection.
+
+### Networks, tasks and training options
+
+- Compose intermediate layers, frozen auxiliary backbones, fusion, ordered projectors, per-task heads and losses. Export normalized embeddings and ordered sequence tags.
+- Train multilabel, regression, ranking, pairwise, matching, anomaly and sequence tasks. Add weighted sources, ordered parallel preprocessing, streaming, loss feedback and online or offline distillation.
+- Select LoRA projections and layers, low-bit training, adaptive or frozen adapters, independent learning rates and schedules. Install the optional `lowbit` or `deepspeed` extras only when needed.
+- Launch from the GPU picker, `--gpus` or recipe devices. Add explicit FSDP2 LoRA, CPU offload, ZeRO stages 1 and 2, and recovery from complete checkpoints across worker restarts.
+
+### Components, runs and automation
+
+- Assemble 31 component groups from bundled implementations, local files and explicitly selected installed packages. Test contracts, snapshot resume and exported predictions with `puzuo components test`.
+- Inspect a trusted recipe with `puzuo plan` in the CLI, Python or dashboard. Use the shared declarations to generate parameter forms, JSON Schema and a component index.
+- Combine weighted losses, train selected parameters with `ParameterTuner` and choose a data reader, attention backend, packing policy, prefix cache and inference runtime.
+- Invalidate prepared data and frozen features when their selected implementations change. Check cached artifacts with `puzuo doctor --verify-cache`.
+- Compose YAML with `extends` and `--set`. Inspect the effective configuration, schema, environment, model geometry and measured performance.
+- Browse, split, convert and validate datasets. Inspect calibration, per-class metrics and disagreements in the CLI and dashboard.
+- Verify checkpoints, preview archival and retention, recover trashed runs, register model versions and serve batched local predictions.
+- Include twenty-five focused recipes, an installable component pack and an offline benchmark runner. Start fresh runs after upgrading. The component manifests and checkpoint checksums have changed.
+- Track runs, annotate versions, compare conditions and export JSON, CSV or Markdown reports with `puzuo runs`.
+- Select and retain the best validation checkpoint, configure weighted metrics and early stopping, and pass `--best` to resume, evaluate or export. This version uses `puzuo-run-v12` and `puzuo-training-state-v5`. Start new runs for these formats.
+- Search component and training choices with `puzuo sweep`, including preflight, seeded sampling, per-device queues, retries, recovery, ranking and export.
+- Launch `puzuo dashboard` for live observability, visual recipe editing, job control, comparisons and batch prediction in Chinese and English.
+- Automate the workflow through `puzuo.api`. Ship experiment and event schemas, offline tests and a browser smoke test.
+
+### Initialization, diagnostics and export
+
+- Create a checked `model.yaml` with `puzuo init`. The wizard detects local checkpoints, reads question types and option counts, filters compatible components and previews the recipe before saving.
+- Explore component purposes, limits and recipe fragments with `puzuo components show`. Filter complete combinations with `puzuo components compatible`. Discovery reads declarations without importing project Python or loading weights.
+- Report conflicting values, YAML line numbers and missing capabilities in `check` and training preflight with explicit overrides.
+- Show the assembled model, live training progress and a final resource summary. Follow `logs/events.jsonl` for training, validation, checkpoints, export and failures. The existing metrics stream now includes rolling loss, gradient norm and CUDA allocation.
+- Use consistent terminal summaries for `check`, `train`, `evaluate`, `export` and `runs`. Use `evaluate --json` or redirect stdout for the complete evaluation report.
+- Export a standalone deployment directory with a versioned decision configuration, a separate Jinja template specialized for builtin models, one explicit answer-row table and tokenizer verification. Save training and calibration provenance beside the export.
+- Resolve builtin components from the installed package. Exporting and loading embedded custom Python now require separate opt-ins.
+- Declare prompt markers and pointwise display text in the recipe. New training runs store logs under `logs/` and can opt out of copying prepared views into the run.
+- Validate prompt boundaries only for prefix and blocks attention, and scoring anchors only for readouts that use them. Existing prompt text is preserved.
+- Resolve readouts and other implementations through the registry. A project can supply only the files it customizes. Pin installed component packs in `sources`.
+- Verify exported backbone weights, including the index and each referenced shard. Keep prepared splits in the shared cache by default.
+
 ## 0.2.0
 
-### Upgrading from 0.1.0
-
-- Deployments use `format_id: "puzuo-decision-v1"`. Generate a fresh export from a compatible run or checkpoint. Keep the original environment for older runs that depend on removed interfaces.
-- Custom templates use the documented Jinja context. Configure prompt markers in `model.yaml`. Select core readouts in the recipe and put heads, templates, and labels in the project root's `components/`.
-
-### Changes
-
-- Split deployable assets in `export/` from training and calibration provenance. Store answer rows once, export the prompt separately, and verify tokenizer files, the backbone weight index and shards, and the scoring-head weights.
-- Use one registration interface for all heads. Save the selected implementation with the training run and record its fingerprint in the export. Python source can be attached explicitly and requires an explicit trust decision at load time.
-- Validate material boundaries for prefix and blocks attention and scoring anchors for readouts that use them. Omit unused standalone candidate markers from supported exported option loops and keep them for `candidate-last`.
-- Store logs in `logs/` and keep prepared splits in the shared cache by default. Set `data.snapshot_prepared: true` to save a copy with the run.
-- Use Python 3.10-compatible metadata access when checking installed head extensions.
+See the [v0.2.0 release notes](https://github.com/SolDawn/Puzuo/releases/tag/v0.2.0) for migration instructions and changes to exports, templates, scoring heads and validation.
 
 ## 0.1.0
 

@@ -25,7 +25,21 @@ def checked_initial(checkpoint):
     return path
 
 
-def projections(model, targets, rank):
+def layer_config(config, name):
+    if not config.rank_pattern and not config.alpha_pattern:
+        return config
+    import re
+
+    entry = deepcopy(config)
+    key = re.escape(name.removeprefix("base_model.model."))
+    entry.r = config.rank_pattern.get(key, config.r)
+    entry.lora_alpha = config.alpha_pattern.get(key, config.lora_alpha)
+    entry.rank_pattern = {}
+    entry.alpha_pattern = {}
+    return entry
+
+
+def projections(model, targets, rank, config=None):
     modules = dict(model.named_modules())
     missing = missing_lora_targets(modules, sorted(targets))
     if missing:
@@ -36,7 +50,9 @@ def projections(model, targets, rank):
             continue
         if not isinstance(layer, torch.nn.Linear):
             raise ValueError(f"PiSSA requires linear projection weights at {name}")
-        if rank > min(layer.weight.shape):
+        if (rank if config is None else layer_config(config, name).r) > min(
+            layer.weight.shape
+        ):
             raise ValueError(
                 f"training.lora_rank exceeds the smaller PiSSA projection dimension at {name}"
             )
@@ -57,12 +73,14 @@ def save_initial(layers, path, config, mode, timings=None):
 
     # Let PEFT initialize one projection at a time. Its residual writes can only
     # touch this temporary layer; the live base and other DDP ranks stay intact.
-    init = deepcopy(config)
-    init.target_modules = {"projection"}
-    init.init_lora_weights = mode
+    scales = {}
     timings = {} if timings is None else timings
     factors = {}
     for name, layer in layers.items():
+        init = deepcopy(layer_config(config, name))
+        init.target_modules = {"projection"}
+        init.init_lora_weights = mode
+        scales[name] = scaling(init)
         start = monotonic()
         temporary = torch.nn.ModuleDict({"projection": deepcopy(layer)})
         if layer.weight.is_cuda:
@@ -94,9 +112,7 @@ def save_initial(layers, path, config, mode, timings=None):
     save_file(
         factors,
         path,
-        metadata={
-            "scales": json.dumps(dict.fromkeys(layers, scaling(config)), sort_keys=True)
-        },
+        metadata={"scales": json.dumps(scales, sort_keys=True)},
     )
     timings["write_factors"] = monotonic() - start
 
@@ -130,11 +146,12 @@ def apply_initial(layers, path, config, *, initialize_adapter=False):
             )
         for name, layer in layers.items():
             a, b = entry.get_tensor(name + ".A"), entry.get_tensor(name + ".B")
-            scale = scaling(config)
+            settings = layer_config(config, name)
+            scale = scaling(settings)
             if (
                 scale != scales[name]
-                or a.shape != (config.r, layer.in_features)
-                or b.shape != (layer.out_features, config.r)
+                or a.shape != (settings.r, layer.in_features)
+                or b.shape != (layer.out_features, settings.r)
             ):
                 raise ValueError(f"incompatible PiSSA rank or scaling at {name}")
             subtract_initial(layer.weight, a, b, scale)
@@ -151,7 +168,7 @@ def initialize_pissa(model, config, mode, root, resume, distributed):
         set_peft_model_state_dict,
     )
 
-    layers = projections(model, config.target_modules, config.r)
+    layers = projections(model, config.target_modules, config.r, config)
     dest = root / PISSA_INITIAL
 
     timings = {}

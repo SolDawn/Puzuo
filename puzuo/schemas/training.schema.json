@@ -40,17 +40,30 @@
           },
           {
             "type": "array",
-            "minItems": 1,
+            "minItems": 0,
             "items": {
               "type": "string"
             }
           },
           {
-            "type": "integer",
-            "minimum": 0
+            "type": "number"
           }
         ]
       }
+    },
+    "weight": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "difficulty": {
+      "type": "number",
+      "minimum": 0
+    },
+    "teacher_logits": {
+      "type": "object"
+    },
+    "teacher_hidden": {
+      "type": "object"
     }
   },
   "$defs": {
@@ -70,10 +83,20 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "enum": [
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$",
+          "description": "Public name declared by a component.",
+          "examples": [
             "noul",
             "choice",
-            "score"
+            "score",
+            "multilabel",
+            "regression",
+            "ranking",
+            "pairwise",
+            "matching",
+            "anomaly",
+            "sequence"
           ]
         },
         "instructions": {
@@ -146,6 +169,22 @@
               "minItems": 2,
               "items": {
                 "$ref": "#/$defs/entry"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "criteria"
+          ],
+          "properties": {
+            "type": {
+              "not": {
+                "enum": [
+                  "noul",
+                  "choice",
+                  "score"
+                ]
               }
             }
           }

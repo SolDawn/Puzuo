@@ -1,9 +1,8 @@
 # Configuration Reference
 
-[README](../../README.md) · [Guide](guide.md) · [Command Manual](commands.md) · [Components & Extensions](components.md) · [Artifacts & Deployment](artifacts.md)
+[Documentation](README.md) · [Recipes](../../recipes/README.md) · [Component catalog](catalog.md) · [Commands](commands.md) · [简体中文](../zh/reference.md)
 
-Every field of `model.yaml`, every default value, and the configurable options of each kind of component.
-
+Choose the layout, readout and heads for your tasks, then configure training and export. The tables cover common fields. See the [component catalog](catalog.md) for implementation-specific options.
 
 The example recipe includes a YAML language server comment for editor completion and validation. When copying the recipe, update the relative path to the [model recipe schema](../../puzuo/schemas/model.schema.json).
 
@@ -27,7 +26,7 @@ The example recipe includes a YAML language server comment for editor completion
 
 ## Top-level fields
 
-The recipe accepts the fields below. Unknown keys raise a configuration error.
+Use `extends` to inherit from a recipe. Relative paths resolve against the file that declares them. Unknown keys raise an error.
 
 | Field | Required | Default | Description |
 | --- | --- | --- | --- |
@@ -39,6 +38,14 @@ The recipe accepts the fields below. Unknown keys raise a configuration error.
 | `template` | No | Selected by layout | Prompt template |
 | `readout` | No | Layout dependent | `question-mean` for independent, `question-anchor` for joint |
 | `head` | No | `linear` | Scoring head |
+| `network` | No | None | [Multiple streams, cross-model interaction and hybrid stacks](networks.md) |
+| `features` | No | Last block | Layers, auxiliary backbones and fusion |
+| `projector` | No | None | Ordered transforms, [skip connections and weight sharing](training-export.md#routing-and-shared-weights) |
+| `heads`, `task_losses` | No | Shared head and global loss | Route by task as in the [assembly recipe](../../recipes/assembly/model.yaml) |
+| `decoder` | No | None | Decoding for [sequence labeling](assembly.md#encode-a-sentence-once) |
+| `tuner`, `optimizer`, `scheduler` | No | Training settings | [Tuning and optimization](assembly.md#tuning-and-optimization) |
+| `distributed` | No | Launch settings | [Device selection and parallelism](assembly.md#multiple-gpus-and-recovery) |
+| `export` | No | Manual merge | [Automatic export, formats, checks and packaging](training-export.md#supported-artifacts) |
 | `data` | **Yes** | — | Must contain at least `data.train` |
 | `training` | No | See the table below | Training parameters |
 | `output` | No | `outputs/<name>` for recipes under `recipes/` | Training output directory. [Path rules](artifacts.md) |
@@ -46,10 +53,10 @@ The recipe accepts the fields below. Unknown keys raise a configuration error.
 
 **Duplicate keys in YAML are an error** (including explicit keys present before a merge is expanded).
 
-This example shows a custom recipe at `recipes/order-review/model.yaml` with its own data and component directory. To run with the bundled data, follow the [quick start](../../README.md#quick-start).
+This example shows a custom recipe at `recipes/review/model.yaml` with its own data and component directory. To run with the bundled data, follow the [quick start](../../README.md#quick-start).
 
 ```yaml
-name: order-review
+name: review
 
 backbone:
   path: ../../weights/Qwen3-0.6B
@@ -80,8 +87,8 @@ training:
   batch_size: 4
   gradient_accumulation: 4
   lora_rank: 16
-  lora_lr: 5.0e-5
-  head_lr: 1.0e-4
+  lora_lr: 5e-5
+  head_lr: 1e-4
   eval_steps: 50
   save_steps: 100
   choice_consistency_weight: 0.1
@@ -120,7 +127,9 @@ The default template and readout are `joint` and `question-anchor`. Declare `pro
 
 ## Component reference syntax
 
-Select `readout` by its core name. Select `template`, `head` and `labels` from the active `components/` directory. A project with a root `components/` resolves all three kinds there. `head` accepts a name or a mapping with `name` and `options`. [Component lookup](components.md#project-root)
+![Read each branch as a separate model recipe. Qwen3 with score, independent, question-last, and mlp predicts an ordered level. Qwen3 with choice, independent, candidate-last, and candidate-linear picks an option. Both use standard answer labels.](../../.github/assets/puzuo-assembly.svg)
+
+Select components by public name. A project directory can contain only additions. `head` also accepts a mapping with `name` and parameters. See [configuration and contracts](platform.md).
 
 Training views use `data.choice_strategy`. Validation, evaluation, calibration and exported inference share `deployment.choice_strategy`. Pointwise training defaults to pointwise deployment. Listwise and mixed (`both`) training default to listwise deployment. Set `deployment: {choice_strategy: pointwise}` to override. Metrics and predictions count each original question once.
 
@@ -132,7 +141,7 @@ head:
     hidden_size: 128
 ```
 
-All question types in a recipe share its template, readout, head, and attention mode. To combine candidate scoring for choice with whole-question scoring for score, use two recipes. Both can point at the same backbone checkpoint.
+Tasks share a template, readout and attention mode. Use `head` for a shared scorer or specify `heads` for every enabled task with a whole-question readout and listwise scoring. The per-candidate and whole-question readouts shown above require separate recipes. Both can use the same checkpoint.
 
 ---
 
@@ -151,7 +160,7 @@ backbone:
 
 ### Supported checkpoints
 
-Run `puzuo components list` to see your installation’s question types, checkpoint `model_type` values and supported attention modes. Puzuo reads `model_type` from the checkpoint's `config.json`. The framework adapter defines the LoRA targets and attention implementation. Recipes accept only `backbone.path` and `backbone.attention`.
+Puzuo reads `model_type` from `config.json` under `backbone.path`. Choose `backbone.adapter` explicitly to disambiguate. `backbone.attention` chooses visibility and the top-level `attention` selects the mask component.
 
 | Checkpoint `model_type` | Family | Attention modes |
 | --- | --- | --- |
@@ -163,6 +172,12 @@ Run `puzuo components list` to see your installation’s question types, checkpo
 | `mistral` | Mistral | causal, prefix, blocks, bidirectional |
 | `phi3` | Phi-3 / Phi-4 text | causal, prefix, blocks, bidirectional |
 | `gemma3_text`, `gemma3` | Gemma 3 text | causal, prefix, blocks, bidirectional |
+| `qwen2_moe`, `qwen3_next` | Qwen2 MoE and Qwen3-Next | causal |
+| `qwen3_5_moe`, `qwen3_5_moe_text` | Qwen3.5 MoE text | causal |
+| `roberta`, `xlm-roberta` | RoBERTa and XLM-R encoders | prefix, blocks, bidirectional |
+| `token_table` | [Frozen embeddings](networks.md) for embedding streams only | causal setting, no encoder |
+| `distilbert` | DistilBERT encoder | prefix, blocks, bidirectional |
+| `electra` | ELECTRA encoder | prefix, blocks, bidirectional |
 | `bert` | BERT encoder | prefix, blocks, bidirectional |
 
 Qwen3.5's LoRA targets additionally include `in_proj_qkv`, `in_proj_z`, `in_proj_a`, `in_proj_b` and `out_proj`. Qwen3 MoE LoRA targets attention projections. Its routed experts use fused parameters. BERT can use the default `question-mean` for classification and scoring, or `question_layout: joint` for per-question readout. Its prompt limit is the smaller of the checkpoint's position limit and `data.max_prompt_tokens`. Candidate readout and initialization from language-model output embeddings require a compatible decoder.
@@ -181,7 +196,7 @@ labels: standard
 
 This recipe accepts boolean questions and ordinal scores. Another recipe can reuse the same template with a different selection. With `candidate-last`, you can omit `types`.
 
-The answer-code table defaults to `standard` and must cover every enabled type. Its list lengths determine option limits, with exactly two codes for `noul`. [Core question types](../../puzuo/core/tasks.py)
+The answer-code table defaults to `standard` and must cover every enabled type. Its list lengths determine option limits, with exactly two codes for `noul`. [Core question types](../../components/tasks/categorical.py)
 
 ---
 
@@ -199,6 +214,8 @@ Set `prompt.score_anchor` and `prompt.material_separator` in the recipe to overr
 
 ## readout · readout
 
+![Four readouts. Independent prompts can pool all valid tokens, read the final anchor, or read each option end. Joint prompts use one anchor per question.](../../.github/assets/puzuo-compose.svg)
+
 ```yaml
 readout: question-mean
 ```
@@ -208,6 +225,9 @@ readout: question-mean
 | `question-last` | The last token of the entire prompt | Yes | Whole-question scoring; requires `score_anchor` in the template |
 | `question-anchor` | The marked token for each question in the chunk | No | Joint layout, with a template-declared `score_anchor` per question ID |
 | `question-mean` | The mean representation of the prompt's valid tokens | Yes | Whole-question scoring |
+| `question-max` | Maximum over valid tokens in each dimension | No | Whole-question scoring |
+| `weighted-mean` | Mean with linearly increasing position weights | No | Whole-question scoring |
+| `attention-pooling` | Last valid token attends to all valid positions | No | Whole-question scoring |
 | `candidate-last` | The token at the end of each candidate | No | Per-candidate scoring |
 
 
@@ -242,7 +262,7 @@ head:
 | `candidate-set` | `hidden_size: 256`, `dropout: 0.0` | `candidate-last` | Scores each candidate alongside the mean of the valid candidate representations |
 | `cosine` | None | Whole-question readouts | Compares normalized question and answer-code vectors with a learned scale initialized at 10 and bounded between 1 and 100 |
 | `gated-mixture` | `experts: 4` (integer ≥ 2) | Whole-question readouts | Uses question-dependent weights to combine expert logits |
-| `ordinal` | None | Whole-question readouts, `types: [score]` | Predicts whether to advance to the next level, conditional on reaching the current one |
+| `ordinal` | None | Whole-question readout for the `score` branch or a score-only recipe | Predicts whether to advance to the next level, conditional on reaching the current one |
 
 Whole-question heads work with `question-mean`, `question-last` and joint `question-anchor`. For `ordinal`, list levels from lowest to highest in each question. A question with K levels uses its first K−1 conditional thresholds and assigns the remaining probability to its last level. The head returns log probabilities to the usual categorical loss and temperature calibration. For `gated-mixture`, the final answer label supervises the experts jointly.
 
@@ -270,11 +290,13 @@ Prerequisites for `token` initialization: the scoring head must be a `torch.nn.L
 
 Set `training.trainable: backbone` to freeze the scoring head. Use `training.head_lr` to set the learning rate of a trainable head.
 
+Write learning rates as unquoted numbers, for example `head_lr: 1e-4`. Puzuo also accepts `0.0001`. For tools such as PyYAML’s `safe_load`, use `1.0e-4` to avoid parsing the value as a string.
+
 ---
 
 ## data · data
 
-The paths below are relative to the directory containing `recipes/order-review/model.yaml`.
+The paths below are relative to the directory containing `recipes/review/model.yaml`.
 
 ```yaml
 data:
@@ -324,15 +346,15 @@ training:
   trainable: backbone
   backbone_tuning: lora
   lora_init: pissa_niter_4
-  lora_lr: 5.0e-5
+  lora_lr: 5e-5
   lora_plus_lr_ratio: 8
 ```
 
-Full tuning keeps FP32 parameters, gradients and both AdamW moments (about 16 bytes per updated parameter). With `torchrun` and multiple GPUs, full tuning defaults to PyTorch FSDP2 and shards these tensors across ranks. LoRA and head-only runs use DDP. Set `training.parallelism: ddp` to replicate a full model explicitly. A single GPU uses ordinary training. Before loading full weights, Puzuo compares a lower bound for persistent state to the least available GPU memory. Allow additional room for activations, all-gathers and optimizer workspaces. FSDP loads the base on CPU before distributing it, so budget host memory for each worker.
+Full tuning keeps FP32 parameters, gradients and both AdamW moments (about 16 bytes per updated parameter). With `torchrun` and multiple GPUs, full tuning defaults to PyTorch FSDP2 and shards these tensors across ranks. LoRA and head-only runs default to DDP. Set `training.parallelism: ddp` to replicate a full model explicitly. A single GPU uses ordinary training. Before loading full weights, Puzuo compares a lower bound for persistent state to the least available GPU memory. Allow additional room for activations, all-gathers and optimizer workspaces. FSDP loads the base on CPU before distributing it, so budget host memory for each worker.
 
-FSDP groups native transformer blocks by the boundaries declared by the backbone. Conditional paired-view forwards and packed hybrid recurrent layers use the enclosing decision forward as the gather boundary, which can need more working memory. Resume uses the original world size to preserve the batch order and per-rank random state.
+FSDP groups native transformer blocks by the boundaries declared by the backbone. Conditional paired-view forwards and packed hybrid recurrent layers use the enclosing model’s forward pass as the gather boundary, which can need more working memory. Resume uses the original world size to preserve the batch order and per-rank random state.
 
-PiSSA uses PEFT’s public initialization and adapter state APIs. Puzuo stores the initial A/B factors and scaling once per training version and verifies their SHA-256 when rebuilding the residual for resume, evaluation or export. The supported PEFT range is `>=0.20.0,<0.23`. CI exercises the lower and upper supported releases.
+PiSSA uses PEFT’s public initialization and adapter state APIs. Puzuo stores the initial A/B factors and scaling once per training version and verifies their SHA-256 when rebuilding the residual for resume, evaluation or export. The supported PEFT range is `>=0.21.0,<0.23`. CI exercises the lower and upper supported releases.
 
 For head-only training, `backbone.path` selects the frozen weights. Point it at an earlier run’s `export/` to use a trained backbone. The first run stores indexed FP32 readout vectors in the shared cache. Changing the head, learning rate or epochs can reuse those vectors. Changing the backbone weights, data, tokenizer, template, readout implementation, attention backend, device type or execution precision invalidates the entry. After pruning, Puzuo can rebuild it from the prepared split and original backbone. A cache-only run can rebuild an evicted split from its source JSONL.
 
@@ -362,10 +384,15 @@ All default values:
 | `lora_lr` | `5e-5` | LoRA learning rate |
 | `head_lr` | `1e-4` | Scoring head learning rate |
 | `trainable` | `all` | Update the backbone and head, or choose `backbone` or `head` to train only one |
-| `backbone_tuning` | `lora` | Backbone LoRA or `full` fine-tuning. Omit for head-only training |
-| `parallelism` | `auto` | Multi-GPU full tuning uses `fsdp`, other multi-GPU runs use `ddp`. Explicit `fsdp` requires full tuning and at least two GPU ranks |
+| `backbone_tuning` | `lora` | Use the top-level `tuner` field to select a strategy and parameters. See [tuning options](assembly.md). |
+| `parallelism` | `auto` | Multi-GPU full tuning prefers `fsdp`. Other multi-GPU runs default to `ddp`. Set `distributed.strategy` to `ddp`, `fsdp` or `deepspeed`. FSDP2 requires at least two ranks with full tuning or compatible LoRA. |
 | `backbone_lr` | `1e-5` | Backbone learning rate for full fine-tuning |
-| `optimize_for` | omitted | Optional `memory`, `balanced` or `speed` preset |
+| `optimize_for` | Omitted | `memory`, `balanced`, `speed`, `stable` or `quality` |
+| `strategy` | Omitted | `auto` enables [planning](training-export.md#planning-and-recovery). For parallelism use `distributed.strategy` |
+| `objective` | `optimize_for` or `balanced` | Requires `strategy: auto`. Must match `optimize_for` if both are set |
+| `memory_utilization` | `0.90` with auto planning | Budget target from 0.01 to 1. Actual peak memory can exceed it |
+| `plan_trials`, `plan_steps` | No trials, 3 steps per trial | With auto planning, request 1 to 6 trials on a new single-device run |
+| `parameter_groups`, `multi_task` | No groups, `static` | [Layer-specific rates, task gradients and diagnostics](training-export.md#training-controls) |
 | `gradient_checkpointing` | `true` | Gradient checkpointing, saves GPU memory |
 | `attention_backend` | `sdpa` | Transformers attention implementation |
 | `task_weights` | omitted | Positive training loss multipliers by original question type. Omitted types use `1` |
@@ -379,8 +406,10 @@ All default values:
 | `weight_decay` | `0.01` | Weight decay |
 | `max_grad_norm` | `1.0` | Gradient clipping |
 | `logging_steps` | `1` | Optimizer steps between text and JSONL training records (also records the first and last step of each version) |
+| `best_model` | Off | Set `metric`, `mode` and task `weights`. Requires validation. [Example](workbench.md) |
+| `early_stopping` | Off | Set `patience` in validation checks and optional `min_delta` (default 0). Enables selection |
 | `save_total_limit` | `1` | Number of resumable checkpoints kept. `0` saves only the final weights |
-| `save_steps` | `500` | Save every N optimizer steps. `null` saves only at the end |
+| `save_steps` | `500` | Save every N optimizer steps. `null` disables periodic saves. Final and selected checkpoints still save |
 | `export_on_finish` | `false` | Merge the final checkpoint into `vN/export/` after training |
 | `eval_steps` | `null` | Validate every N steps; requires `data.validation` |
 | `eval_batch_size` | `1` | Validation batch size |

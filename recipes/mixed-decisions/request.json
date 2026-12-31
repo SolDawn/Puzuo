@@ -1,0 +1,28 @@
+{
+  "state": "I cannot sign in after changing my email.",
+  "questions": {
+    "topics": {
+      "type": "multilabel",
+      "instructions": "Which queues should receive a copy?",
+      "criteria": {
+        "login": "Account access",
+        "invoice": "Billing",
+        "bug": "Product defect"
+      }
+    },
+    "hours": {
+      "type": "regression",
+      "instructions": "Estimate resolution time.",
+      "criteria": "Hours"
+    },
+    "queue": {
+      "type": "ranking",
+      "instructions": "Rank support teams.",
+      "criteria": {
+        "help": "Support",
+        "finance": "Finance",
+        "dev": "Engineering"
+      }
+    }
+  }
+}

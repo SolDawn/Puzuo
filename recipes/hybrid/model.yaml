@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: hybrid
+tuner: frozen
+network:
+  inputs:
+    - {id: text, source: state, encoder: embedding}
+    - {id: context, source: question, encoder: embedding}
+  nodes:
+    - {id: tokens, from: text, block: {name: project, width: 64}}
+    - {id: memory, from: context, share: tokens}
+    - {id: self_attention, from: tokens, block: transformer, repeat: 4}
+    - {id: scan, from: self_attention, block: mamba, repeat: 2}
+    - {id: experts, from: scan, block: moe, repeat: 4}
+    - {id: interaction, from: [experts, memory], block: cross-attention}
+  output: interaction
+readout: attention-pooling
+projector: [rmsnorm, {name: residual, hidden_size: 32}]
+head: {name: mlp, hidden_size: 32}
+training:
+  batch_size: 2
+  gradient_accumulation: 1

@@ -1,8 +1,8 @@
 # Guide
 
-[README](../../README.md) · [Configuration Reference](reference.md) · [Command Manual](commands.md) · [Components & Extensions](components.md) · [Artifacts & Deployment](artifacts.md)
+[Documentation](README.md) · [Recipes](../../recipes/README.md) · [Component catalog](catalog.md) · [Configuration](reference.md) · [Commands](commands.md) · [简体中文](../zh/guide.md)
 
-From nothing to a working decision model. The entire walkthrough can run on CPU; all you need is one small set of weights.
+Train a review model with a local Qwen3-0.6B checkpoint and three training records, then evaluate, export and request your first prediction. Without pretrained weights, start with the [offline demo](../../README.md#quick-start).
 
 ---
 
@@ -22,7 +22,7 @@ From nothing to a working decision model. The entire walkthrough can run on CPU;
 
 | Item | Requirement |
 | --- | --- |
-| Python | 3.10 minimum, 3.12 recommended |
+| Python | 3.11 minimum, 3.12 recommended |
 | Operating system | Use a platform with a compatible PyTorch build. Multi-GPU CUDA examples use Linux. |
 | GPU | Optional. Small models (0.6B class) can run the whole pipeline on CPU |
 | Backbone weights | A **local** directory of unquantized text-model weights; supply the checkpoint before running Puzuo |
@@ -32,42 +32,78 @@ From nothing to a working decision model. The entire walkthrough can run on CPU;
 
 ## 2. Installation
 
-Clone the repository, then follow the installation instructions for your device. Run the rest of the walkthrough from the repository root. Install once per Python environment.
+Use a new virtual environment. On Linux or macOS, run the following commands. On Windows PowerShell activate with `.venv\Scripts\Activate.ps1`.
 
 ```bash
-git clone https://github.com/SolDawn/Puzuo.git
-cd Puzuo
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
 ```
 
-The default installation includes dependencies for checking recipes, training, evaluation, export and inference. To develop Puzuo, use `pip install -e '.[dev]'` to also install the build, coverage, type-checking and lint tools.
-
-### GPU setup
-
-```bash
-pip install -e .
-```
-
-Use the PyTorch build for your platform. The package declares supported dependency ranges. CI tests a pinned environment with Transformers 5.12.1 and a second environment that resolves the newest allowed dependencies. The bundled backbones work with the pinned baseline. Puzuo checks the selected checkpoint and adapter, and reports a dependency problem if the installed version cannot load that backbone. [Pinned CI environment](../../.github/ci-constraints.txt) · [Supported packages](../../pyproject.toml)
+Choose one PyTorch build for your machine, then choose one installation method for Puzuo.
 
 ### CPU-only setup
 
-Install the CPU build of torch first, then the remaining dependencies, so you do not pull CUDA wheels:
+For a Linux or Windows CPU environment, install the CPU wheel before Puzuo to avoid downloading GPU dependencies.
 
 ```bash
-pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -e .
+python -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 ```
 
 On a CPU-only machine Puzuo selects CPU automatically. On a GPU machine, pass `--device cpu` to run on CPU.
 
+### GPU setup
+
+Install PyTorch 2.13 or 2.14 for your hardware using the [PyTorch installation guide](https://pytorch.org/get-started/locally/). For NVIDIA GPUs, confirm the runtime can see the device before starting training.
+
+```bash
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.device_count())"
+```
+
+A CUDA setup should report `True` and at least one device. Check the active Python environment, driver and selected PyTorch build if it reports `False`.
+
+### Get the examples and source
+
+This walkthrough uses the repository's `recipes/`, `data/` and `examples/`. Run the remaining commands from the checkout. If you already installed a matching wheel, skip the editable install.
+
+```bash
+git clone https://github.com/SolDawn/Puzuo.git
+cd Puzuo
+python -m pip install -e .
+```
+
+For development, use `python -m pip install -e '.[dev]'` to add build, coverage, type checking and lint tools.
+
+### Install from PyPI
+
+For just the CLI and library, install a wheel **instead of the editable checkout**. This guide needs 1.0.0 or later. If the [package index](https://pypi.org/project/puzuo/) only offers 0.x, use the source instructions above.
+
+```bash
+python -m pip install "puzuo>=1.0.0"
+```
+
+Create your own recipe with `puzuo init`. The wheel excludes the sample files.
+
+<details>
+<summary><b>Upgrading an existing environment</b></summary>
+
+Move from Python 3.10 to a fresh environment with Python 3.11 or later. Use TorchAO 0.18, Transformers 5.25.1 through 5.27.x and PEFT 0.21 or 0.22. Older PEFT releases call a removed TorchAO API during VeRA training. Reinstall optional native extensions such as FlashAttention for the selected PyTorch and CUDA versions.
+
+Full CI tests [pinned dependencies](../../.github/ci-constraints.txt) and the newest versions permitted by [the package metadata](../../pyproject.toml). Run `puzuo check` on the actual recipe to validate the selected checkpoint and adapter.
+
+</details>
+
 ### Verify the installation
 
 ```bash
+python -m pip check
 puzuo --help
 puzuo components list
+puzuo components show candidate-last
+puzuo components compatible --readout candidate-last --type choice
 ```
 
-The help lists the available commands. The component listing shows framework support and available components without loading weights.
+The help lists the available commands. The component listing shows framework support and available components without loading weights. Use `show` to inspect a component and `compatible` to narrow the choices.
 
 ---
 
@@ -111,9 +147,9 @@ training:
   epochs: 1
 ```
 
-Use the example as is for the walkthrough. To start your own recipe, copy it to `recipes/<name>/model.yaml` and set its name, checkpoint, and data paths. To try another head, set `head: mlp`. Use `puzuo components list` to look up other names.
+Use the example as is for the walkthrough. To build your own recipe, run [`puzuo init recipes/my-model`](commands.md#init--build-a-recipe-interactively). Choose your checkpoint and labeled data, pick compatible components, then review and confirm the YAML. To try another head, set `head: mlp`. Use `puzuo components list` to look up other names.
 
-Omitting `types` selects `choice` for candidate readouts. All three independent readouts use the same independent template. Only `question-last` inserts a final scoring anchor. Run `check` with the target tokenizer.
+Omitting `types` selects `choice` for candidate readouts. The independent readouts use the same independent template. Only `question-last` inserts a final scoring anchor. Run `check` with the target tokenizer.
 
 ### Path rules
 
@@ -129,7 +165,7 @@ Recipes under `recipes/` write to the project's `outputs/<name>/`. The example w
 
 ## 5. Prepare data
 
-Keep project data under `data/<name>/` so several recipes can use the same JSONL files. Set the split paths in `data:` relative to the recipe. For example, `recipes/order-review/model.yaml` can set `data.train` to `../../data/order/train.jsonl`.
+Keep project data under `data/<name>/` so several recipes can use the same JSONL files. Set the split paths in `data:` relative to the recipe. For example, `recipes/review/model.yaml` can set `data.train` to `../../data/order/train.jsonl`.
 
 Change only the learning rate and run `puzuo train` again to reuse the cached tokenized data automatically. Editing only the validation file also leaves the training split reusable. [Split reuse rules](artifacts.md#prepared-splits-and-shared-cache)
 
@@ -162,7 +198,9 @@ Change only the learning rate and run `puzuo train` again to reuse the cached to
 
 A question object allows only the three keys `type`, `instructions`, and `criteria`; extra fields are an error. Duplicate keys in JSON are also an error. Blank lines are skipped.
 
-### The three question types
+### The three example question types
+
+These are the defaults for whole-question scoring. [Targets and data](assembly.md#targets-and-data) also covers multilabel, regression, ranking and sequence labeling.
 
 **`noul` · yes/no questions** (fixed at two options)
 
@@ -253,38 +291,44 @@ No training and no full weight loading. It does four things:
 1. Parses `model.yaml` and locates the actual file for every component
 2. Compares the capability declarations of the components to find combinations that do not fit
 3. Checks LoRA injection on the meta device when selected and passes synthetic hidden states through the readout and head on CPU
-4. Renders all configured splits and displays prompts and scoring positions for the first three training records.
+4. Renders all configured splits and displays token counts and scoring positions for the first three training records.
 
 The output looks roughly like this:
 
 ```
-review  /path/to/Puzuo/recipes/example/model.yaml
-output             /path/to/Puzuo/outputs/review
-components         /path/to/Puzuo/components
-backbone  /path/to/Puzuo/weights/Qwen3-0.6B  (qwen3)
-attention causal
-tasks     noul, choice, score
-...
-readouts/question-mean        core (default)
-heads/linear                   bundled (default)
-...
-Sample 1, question needs_review (60 tokens)
-Material:
-...
-mean_range           [0, 60]
-options              {"false": "No review needed", "true": "Manual review needed"}
+Puzuo  /  Check  /  review
+  Result        Passed  |  scope train  |  model shapes verified
+  Recipe        recipes/example/model.yaml
+  Output        outputs/review
+  Backbone      weights/Qwen3-0.6B  |  qwen3
+  Layout        independent  |  causal
+  Tasks         noul, choice, score
+
+Components
+  Component               Origin     Selection
+  heads/linear            component  default
+  readouts/question-mean  core       default
+  ...
+
+Training preview
+  Sample  Question      Tokens  Readout
+       1  needs_review      60  mean [0, 60)
+  ...
 ```
 
-When the combination conflicts, the exit code is `2` and suggested fixes are printed:
+For example, `candidate-last` returns one vector per candidate and `mlp` expects one per question. Both `check` and the preflight for a new training run stop with exit code `2`. The line numbers identify the two settings so you can choose which one to keep.
 
+```text
+Puzuo  /  Check  /  1 conflict
+  Recipe        recipes/review/model.yaml
+
+1  [head.candidate_scores] the readout returns one vector per candidate [B, C, H], but the head expects one per question [B, H]
+  line 9        head: mlp
+  line 8        readout: candidate-last
+  Needs         readout.question_features
 ```
-[head.candidate_scores] the selected head cannot score candidate features
-  Uses a shared linear weight row to score each candidate.
-    head: candidate-linear
-  Pools the full prompt and uses a linear head.
-    readout: question-mean
-    head: linear
-```
+
+To keep the per-candidate readout, run `puzuo components compatible --type choice --readout candidate-last` to see available heads and reasons for disabled options. Make your choice, then run `puzuo check` again.
 
 To preview the first line of your validation set:
 
@@ -311,12 +355,12 @@ This evaluates the saved validation split and writes the report used by `runs sh
 ### Step 4 · Export
 
 ```bash
-puzuo export outputs/review/v1
+puzuo export outputs/review/v1 --verify --bundle --sample recipes/example/request.json
 ```
 
-This exports the trained head and backbone, merging adapters for LoRA runs, to `outputs/review/v1/export/`. Set `training.export_on_finish: true` to do this automatically after training. The export includes the tokenizer, decision head, standalone template and inference configuration. A separate provenance record stays beside it. [Export layout](artifacts.md#merge-and-deployment)
+The default export merges the LoRA adapter into the backbone and saves it with the scoring head in `outputs/review/v1/export/`. `--verify` compares checkpoint and reloaded predictions on validation data for each task. `--bundle` adds a model card, dependency list and the example supplied with `--sample`. See [delivery files](artifacts.md#files-to-deliver-after-verification) for the reports.
 
-With a calibration split, export fits temperatures for the selected checkpoint. To reuse temperatures from step 3, pass `--evaluation outputs/review/v1/reports/validation.json` to the export command. The report must use the same checkpoint, deployment policy, and calibration data. Use `--uncalibrated` for unit temperatures or `--sample recipes/example/request.json` to try the staged export before it is published.
+If you only have a training split, omit `--verify`. With a calibration split, export fits temperatures for the selected checkpoint. To reuse the report from step 3, add `--evaluation outputs/review/v1/reports/validation.json`. The checkpoint, deployment policy and calibration data must match. Use `--uncalibrated` for unit temperatures.
 
 ### Step 5 · Infer
 
@@ -374,7 +418,7 @@ The example shows rounded values from one run. Probabilities can vary with the t
 | `resume definition differs in: ...` | Weights, data, components, or training settings changed when resuming | Start a new version as suggested; do not force a resume |
 | `base weights differ from the run definition` | The weight files were modified or the path changed | Point `--base` at the new location, or re-verify with `--verify-weights` |
 
-`puzuo check recipes/example/model.yaml --json` returns structured conflict codes and verified recipe suggestions when available.
+`puzuo check recipes/example/model.yaml --json` returns structured conflict codes, related fields and missing capabilities.
 
 ---
 

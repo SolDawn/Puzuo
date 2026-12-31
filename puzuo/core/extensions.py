@@ -9,13 +9,7 @@ from ..recipe.configuration import file_sha256
 
 from ..formats import INTERFACE_VERSIONS as INTERFACE_VERSIONS
 
-COMPONENT_GROUPS = {
-    "backbone": "backbones",
-    "head": "heads",
-    "readout": "readouts",
-    "task": "tasks",
-    "template": "templates",
-}
+from .kinds import COMPONENT_GROUPS as COMPONENT_GROUPS
 
 
 def check_interface_version(version, group, component):
@@ -41,7 +35,7 @@ def validate_component_versions(components):
 
 @lru_cache(maxsize=None)
 def load_extension(group, name):
-    if group != "heads":
+    if group not in INTERFACE_VERSIONS:
         return None
     matches = list(entry_points(group=f"puzuo.{group}", name=name))
     if len(matches) > 1:
@@ -75,10 +69,8 @@ def entry_identity(entry):
 def verify_dependencies(dependencies):
     for key, expected in dependencies.items():
         group, name = key.split("/", 1)
-        if group != "heads":
-            raise ValueError(
-                f"{key}: custom readouts require their original Puzuo environment"
-            )
+        if group not in INTERFACE_VERSIONS:
+            raise ValueError(f"{key}: unsupported component group")
         matches = list(entry_points(group=f"puzuo.{group}", name=name))
         if "sha256" in expected:
             actual = entry_identity(matches[0]) if len(matches) == 1 else {}

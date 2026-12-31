@@ -1,8 +1,10 @@
 # 组件与扩展
 
-[README](../../README.zh-CN.md) · [上手指南](guide.md) · [配置参考](reference.md) · [命令说明书](commands.md) · [产物与部署](artifacts.md)
+[文档目录](README.md) · [配方库](../../recipes/README.md) · [组件索引](catalog.md) · [配置](reference.md) · [命令](commands.md) · [English](../en/components.md)
 
 铺作的可组合性是怎么实现的，以及怎么往里加你自己的东西。
+
+选组件时，先运行 `puzuo components show candidate-last` 查看用途和限制，再用 `puzuo components compatible --readout candidate-last --backbone qwen3` 筛选组合。为自定义评分头写一行类文档字符串，组件清单就能展示其用途。静态发现支持直接声明的类、同文件单继承和字面量能力声明。动态工厂或导入的基类需要用 `puzuo components check` 在可信项目中验证。
 
 ---
 
@@ -53,7 +55,9 @@ JSON ──template──▶ tokens ──backbone──▶ hidden ──readout
 - `provides`：我能提供什么
 - `requires`：我需要什么
 
-`puzuo check` 把五类组件的 `provides` 求并集，然后检查每个组件的 `requires` 是否都被覆盖。缺了就报冲突，并给出**可直接抄进 yaml 的替代配置**。
+`puzuo check` 汇总所选组件的 `provides`，再检查各组件的 `requires`。缺少能力时，检查报告列出冲突原因、相关字段和缺失能力。
+
+新增组件时，请写明输入和输出形状、适用任务及限制。把可静态判断的依赖写入声明，方便零件库在加载权重前解释不可选原因。至少测试一组兼容搭配和一组冲突搭配。对声明能判定的冲突，核对组件查询和完整检查给出的原因，并确认检查前后配方内容一致。
 
 ### 内置能力清单
 
@@ -119,11 +123,11 @@ head 'my-head' declares reserved capabilities: head.option_scores
 
 ## 组件目录的布局与解析
 
-仓库的默认和自定义评分头、模板、答案代号表都放在根目录的 `components/` 中。读出、题型和主干适配器在 `puzuo/core/` 中实现。用 `puzuo components list` 查看可以选择的名称。
+项目组件和官方实现使用同一套接口。下图展示其中三个目录，其余类别见[完整清单](platform.md)。
 
 ### 目录结构
 
-源码仓库已包含这三个目录。新建独立项目时，可以用 `puzuo components init` 初始化整套组件。
+需要受管副本时可以运行 `puzuo components init`，也可以直接创建所需子目录。
 
 ```
 components/
@@ -183,17 +187,21 @@ COMPONENTS = {"my-head": MyHead}
 
 ### 项目根目录
 
-自定义组件统一从项目根目录的 `components/` 读取。铺作先找最近的 Git 仓库或包含 `pyproject.toml` 的目录，再找包含 `recipes/` 的上级目录。对于平铺项目，配方所在目录就是根目录。组件命令从当前工作目录按相同规则查找。项目有 `components/` 时，三个类别一律从这里解析，缺少的名称直接报错。项目还没有 `components/` 时，安装版使用包内完整的默认目录。wheel 中的默认文件来自仓库根目录。
+从配方目录向上查找最近的 Git 仓库或 `pyproject.toml`，再尝试包含 `recipes/` 的上级目录。平铺项目使用配方目录。项目 `components/` 与内置组件共同参与解析。重名时可用 `sources` 指定来源。安装包组件需显式选择。
 
 ---
 
 ## backbone 适配器
 
-铺作读取权重目录的 `config.json`，按 `model_type` 选择框架内的适配器。支持的架构及注意力模式见[权重列表](reference.md#支持的权重)。Qwen3.5 和 Gemma 3 的适配器可以从对应权重加载文本部分。配方填写 `backbone.path`，并可按需要设置 `backbone.attention`。
+铺作读取权重目录的 `config.json`，按 `model_type` 查找已注册的适配器。支持的架构及注意力模式见[权重列表](reference.md#支持的权重)。Qwen3.5 和 Gemma 3 的适配器可以从对应权重加载文本部分。配方填写 `backbone.path`，并可按需要设置 `backbone.attention`。
 
 每个适配器在代码中声明 LoRA 目标层、支持的 attention 模式及共享前缀的条件。Qwen2 为 `blocks` 提供 FlashAttention 后端。Qwen3.5 适配器处理线性注意力层的递推状态，在 `prefix` 和 `blocks` 下支持共享前缀。
 
-遇到未知模型类型时，配方校验会报错。新增主干需要在框架中实现并注册适配器，为支持的操作补充测试。见[贡献指南](../../CONTRIBUTING.md#add-a-supported-backbone)。
+用 `puzuo components new backbone orchard` 创建适配器，声明 `model_types` 和目标模块。多个适配器匹配时用 `backbone.adapter` 指定。同一份代码可以在[独立包](../../examples/component-pack/README.md)中发布。
+
+内置主干按模型家族存放在 [components/backbones](../../components/backbones/)。标准解码器可参考 [Qwen3](../../components/backbones/qwen3.py)，滑动窗口可参考 [Mistral](../../components/backbones/mistral.py)，编码器可参考 [BERT](../../components/backbones/bert.py)。需要辅助模块时，按 [Qwen3.5](../../components/backbones/qwen3_5/) 的布局使用包和相对导入。一个家族可以注册多个 `model_type`，例如 `gemma3` 和 `gemma3_text` 共用一个实现。
+
+项目内适配从 `puzuo.plugins` 导入基类，在 `components/backbones/` 声明字面量 `COMPONENTS` 映射即可。运行 `puzuo components test backbone orchard --weights /path/to/weights` 验证。仅当要随框架分发时才需同步更新 `puzuo/core/component_manifest.py` 和 `pyproject.toml` 的打包清单。
 
 ---
 
@@ -209,7 +217,7 @@ labels: standard
 
 这个模型只接受布尔判断和有序评分。另一份配方可以复用 `independent` 模板并选择不同的题型。使用 `candidate-last` 时可省略 `types`。
 
-`labels` 默认为 `standard`。代号表需要覆盖配方启用的每种题型，各列表长度决定该题型的选项上限。`noul` 需要两个代号。[核心题型实现](../../puzuo/core/tasks.py)
+`labels` 默认为 `standard`。代号表需要覆盖配方启用的每种题型，各列表长度决定该题型的选项上限。`noul` 需要两个代号。[核心题型实现](../../components/tasks/categorical.py)
 
 ---
 
@@ -256,7 +264,7 @@ syntax: jinja
 
 ## 读出
 
-在 `model.yaml` 里用 `readout` 选择核心实现。
+在 `model.yaml` 中用 `readout` 选择注册的实现。
 
 | 名称 | 交给评分头的特征 |
 | --- | --- |
@@ -265,7 +273,7 @@ syntax: jinja
 | `candidate-last` | 每个候选选项末尾的向量 |
 | `question-anchor` | 联合提示词中每道题的锚点向量 |
 
-`question-mean` 和 `question-last` 支持共享前缀训练。新增读出时，在 [`puzuo/core/readouts.py`](../../puzuo/core/readouts.py) 实现并登记，同时更新配方、部署配置的 schema 和对应布局的测试。
+`question-mean` 和 `question-last` 支持共享前缀训练。用 `puzuo components new readout pooling` 创建项目读出，按[接口](../../puzuo/plugins.py)实现并验证支持的布局。
 
 ---
 
@@ -370,6 +378,8 @@ head:
     width: 64
 ```
 
+源码检出中附带这个评分头文件 `components/heads/example_tanh.py`。发行 wheel 不包含它；在已安装的版本中使用时，请把该文件复制到项目的 `components/heads/` 目录。
+
 ### 二、组件目录中的 Python 包
 
 把相关源码和资源收在同一个包内，并在入口汇总 `COMPONENTS`。
@@ -426,7 +436,7 @@ puzuo components update
 puzuo components check
 
 # 5. 确认配方仍然兼容
-puzuo check ./recipes/order-review/model.yaml
+puzuo check ./recipes/review/model.yaml
 ```
 
 `update` 的合并策略见 [命令说明书](commands.md#components--管理组件目录)。核心承诺：**你改过的文件永远不会被自动覆盖**，冲突文件原样保留等你处理。
@@ -447,14 +457,7 @@ puzuo components update --prune
 
 ## 接口版本
 
-产物为以下五个运行阶段分别记录接口版本。表中的 `tasks` 和 `backbones` 对应核心代码。
-
-| 组 | 版本 |
-| --- | --- |
-| `backbones` | 1 |
-| `heads` | 1 |
-| `tasks` | 1 |
-| `templates` | 1 |
+31 类组件均使用接口版本 1。完整清单见 [kinds.py](../../puzuo/core/kinds.py)。Python 组件声明 `interface_version = 1`。
 
 版本号写进产物记录。加载旧产物时会校验版本是否仍受支持，不匹配就拒绝加载而不是勉强跑——避免用一个语义已经变了的组件去解释旧权重。
 
@@ -467,3 +470,29 @@ puzuo components update --prune
 - 内置组件各自的可配选项 → [配置参考](reference.md)
 - `components` 全部子命令 → [命令说明书](commands.md#components--管理组件目录)
 - 组件源码如何被指纹化 → [产物与部署](artifacts.md)
+
+## 开发导出插件
+
+把[可运行的 TorchScript 示例](../../examples/exporter/components/exporters/traced.py)复制到项目根目录的 `components/exporters/traced.py`。保留模块底部的 `COMPONENTS` 注册表，类声明 `interface_version = 1`。目录扫描会读取字面量声明，实际选择和导出会执行 Python 代码。只安装可信插件。
+
+```bash
+mkdir -p components/exporters
+cp examples/exporter/components/exporters/traced.py components/exporters/
+puzuo components show exporters/traced
+puzuo export outputs/review/v1 --format traced --format-options '{"freeze":true}' --verify --bundle
+```
+
+示例适用于因果注意力的独立问题分类。用基础配方训练后，显式选择格式会写到 `outputs/review/v1/export-traced/`。其中的 `traced/classifier.pt` 可用 `torch.jit.load` 读取。发布时一起保留原生模型。要在训练前选中插件，在配方中写 `export: {format: {name: traced, freeze: true}, verify: true}`。Python 可用 `api.export(run, format="traced", format_options={"freeze": True}, verify=True)`。
+
+### 选择导出接口
+
+| `export_kind` | 必需方法 | 适用场景 |
+| --- | --- | --- |
+| `native`（默认） | `save(save_merged, arguments, options)` | 调用 `save_merged(**arguments)`，在原生包上调整分片或添加附件。保留已有 v1 接口 |
+| `portable` | `convert(context, options)` | 读取 `context.native`，把独立格式写到已创建的 `context.output` 子目录。开启验收时还须实现 `load_logits` |
+| `checkpoint` | `save_checkpoint(context, options)` | 从 `context.checkpoint` 保存独立的检查点文件，插件需创建 `context.output`。不支持回读验收、样例、权重平均和量化 |
+
+- 在类上声明 `parameters`，框架按类型、范围、必填项及默认值校验选项。可选的 `validate(options)` 做跨参数检查，`validate_plan(spec, training, options)` 检查结构，`preflight(definition, options)` 在加载权重前检查依赖。冲突时抛出带字段和修改建议的 `ValueError`。工作台仅根据静态声明预筛选，运行时仍会检查。
+- 从 `puzuo.plugins` 导入 `ExportContext` 查看字段。设置 `classifier = True` 后可用 `context.classifier()` 获取 [HF/ONNX 支持范围](training-export.md#选择可移植格式)内的 CPU 推理模块，按其 `inputs` 顺序传张量。自行转换其他网络时，读取原生包实现转换逻辑。
+- `load_logits(folder, options)` 从新写出的独立目录加载，返回一个接受关键字张量的函数。输入与上述张量协议相同，输出为 CPU 上有限的浮点 logits，形状为 [问题数, 全部答案行数]。框架负责按题切片、校准、指标比较、生成清单和发布。模型不满足此协议时请勿声明支持验收。转换、回读或阈值检查失败时取消发布。
+- 训练选择的实现和选项随版本保存。覆盖同名参数时沿用快照，显式指定其他格式时从当前项目解析。只写暂存目录，避免符号链接。请使用 [组件包](../../examples/component-pack/README.md)分发插件。

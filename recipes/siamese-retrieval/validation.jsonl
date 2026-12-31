@@ -1,0 +1,9 @@
+{"state": {"query": "如何更换绑定手机", "document": "进入账户安全，验证新手机号后保存。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}
+{"state": {"query": "如何更换绑定手机", "document": "付款前可以使用优惠券抵扣金额。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "如何更换绑定手机", "document": "在会员管理中关闭自动续费服务。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "优惠券怎么用", "document": "进入账户安全，验证新手机号后保存。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "优惠券怎么用", "document": "付款前可以使用优惠券抵扣金额。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}
+{"state": {"query": "优惠券怎么用", "document": "在会员管理中关闭自动续费服务。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "怎样取消自动续费", "document": "进入账户安全，验证新手机号后保存。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "怎样取消自动续费", "document": "付款前可以使用优惠券抵扣金额。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": false}}
+{"state": {"query": "怎样取消自动续费", "document": "在会员管理中关闭自动续费服务。"}, "questions": {"relevant": {"type": "matching", "criteria": "文档能否解答用户的问题？"}}, "targets": {"relevant": true}}

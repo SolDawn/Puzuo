@@ -51,6 +51,8 @@ class ComponentCommandTests(unittest.TestCase):
 sys.modules['torch'] = None
 from puzuo.cli import main
 main(['components', 'list'])
+main(['components', 'show', 'candidate-last'])
+main(['components', 'compatible', '--type', 'score', '--head', 'ordinal'])
 main(['components', 'check'])
 """
         repo = Path(__file__).resolve().parents[1]
@@ -69,6 +71,225 @@ main(['components', 'check'])
             main(["components", "--help"])
         self.assertEqual(help_exit.exception.code, 0)
         self.assertIn("usage: puzuo components", output.getvalue())
+
+    def discover(self, *args, expected=0):
+        return json.loads(self.components_command(*args, "--json", expected=expected))
+
+    def test_discovery_explains_choices_without_editing(self):
+        report = self.discover("show", "candidate-last")
+        self.assertEqual(report["scope"], "static")
+        choices = report["compatible"]
+        self.assertEqual(
+            choices["heads"],
+            ["candidate-linear", "candidate-mlp", "candidate-set", "linear"],
+        )
+        self.assertEqual(
+            set(choices["types"]), {"choice", "multilabel", "ranking", "pairwise"}
+        )
+        self.assertEqual(choices["templates"], ["independent"])
+        self.assertEqual(choices["attention"], ["causal"])
+        blocked = report["unavailable"]
+        self.assertIn("one vector per question", blocked["heads"]["mlp"])
+        self.assertIn("causal", blocked["attention"]["prefix"])
+        for group, reasons in blocked.items():
+            self.assertTrue(set(reasons).isdisjoint(choices[group]))
+            self.assertTrue(all(reasons.values()))
+        self.assertNotIn("bert", choices["backbones"])
+        self.assertIn("fast tokenizer", " ".join(report["limitations"]))
+        self.assertIn("last token", report["components"][0]["description"])
+        self.assertEqual(report, self.discover("show", "readouts/candidate-last"))
+        self.assertEqual(
+            report, self.discover("show", "candidate-last", "--kind", "readouts")
+        )
+        failed = self.discover(
+            "compatible", "--head", "mlp", "--readout", "candidate-last", expected=2
+        )
+        self.assertFalse(failed["ok"])
+        self.assertIsNone(failed["example"])
+        self.assertIn("readout.question_features", " ".join(failed["conflicts"]))
+        self.assertNotIn("alternatives", failed)
+        text = self.components_command(
+            "compatible", "--head", "mlp", "--readout", "candidate-last", expected=2
+        )
+        self.assertNotIn("Change one selection", text)
+        self.assertIn("one vector per question", " ".join(text.split()))
+        self.assertFalse(self.component_dir.exists())
+
+    def test_discovery_intersects_layout_tasks_and_attention(self):
+        choices = self.discover("show", "ordinal")["compatible"]
+        self.assertEqual(choices["types"], ["score"])
+        self.assertNotIn("candidate-last", choices["readouts"])
+        mixed = self.discover(
+            "compatible", "--type", "score", "--type", "choice", "--layout", "joint"
+        )
+        self.assertEqual(mixed["compatible"]["readouts"], ["question-anchor"])
+        self.assertNotIn("ordinal", mixed["compatible"]["heads"])
+        self.assertEqual(mixed["example"]["types"], ["score", "choice"])
+        shared = self.discover("compatible", "--shared-prefix", "--backbone", "qwen3_5")
+        self.assertEqual(shared["compatible"]["attention"], ["blocks", "prefix"])
+        self.assertEqual(
+            shared["compatible"]["readouts"], ["question-last", "question-mean"]
+        )
+        self.assertTrue(shared["example"]["training"]["shared_prefix_training"])
+        for args in [
+            ["--head", "candidate-linear", "--backbone", "bert"],
+            ["--head", "ordinal", "--type", "choice"],
+            ["--layout", "joint", "--shared-prefix"],
+            ["--attention", "bidirectional", "--template", "independent"],
+        ]:
+            with self.subTest(args=args):
+                bad = self.discover("compatible", *args, expected=2)
+                self.assertTrue(bad["conflicts"])
+                self.assertFalse(any(bad["compatible"].values()))
+
+    def test_discovery_reads_project_metadata_without_executing_python(self):
+        self.components_command("init")
+        (self.component_dir / "heads/local.py").write_text(
+            'raise RuntimeError("do not import")\n'
+            'class Local:\n    """Custom scoring rule."""\n    interface_version = 1\n'
+            '    requires = {"task.score_only"}\n'
+            "    def build(self): pass\n    def validate(self): pass\n"
+            'COMPONENTS = {"local": Local, "dynamic": make_head(), "choice": Local}\n'
+        )
+        report = self.discover("show", "local")
+        self.assertEqual(report["components"][0]["description"], "Custom scoring rule.")
+        self.assertEqual(report["compatible"]["types"], ["score"])
+        self.assertNotIn(
+            "dynamic", self.discover("show", "score")["compatible"]["heads"]
+        )
+        self.assertIn(
+            "Dynamic",
+            self.discover("show", "heads/dynamic", expected=2)["conflicts"][0],
+        )
+        self.components_command("show", "choice", expected=2)
+        self.assertTrue(self.discover("show", "heads/choice")["ok"])
+        self.assertTrue(self.discover("show", "types/choice")["ok"])
+        self.components_command("show", "missing", expected=2)
+        self.components_command("compatible", expected=2)
+
+    def test_loss_target_matching(self):
+        for loss, kind in (("huber", "regression"), ("dice", "multilabel")):
+            report = self.discover("show", "losses/" + loss)
+            self.assertEqual(report["compatible"]["types"], [kind])
+        bad = self.discover(
+            "compatible", "--with", "losses/dice", "--type", "regression", expected=2
+        )
+        self.assertIn("task_losses.regression", str(bad["conflicts"]))
+        report = self.discover("show", "losses/supervised-contrastive")
+        self.assertNotIn("candidate-last", report["compatible"]["readouts"])
+        self.assertEqual(report["example"]["loss"], ["nll", "supervised-contrastive"])
+
+    def test_pipeline_requirements_filter_static_matches(self):
+        self.components_command("init")
+        (self.component_dir / "losses/extra.py").write_text(
+            'raise RuntimeError("unexpected import")\nclass Ordered:\n    interface_version=1\n    requires=["task.score_only"]\n    conflicts=["optimizers/sgd"]\nCOMPONENTS={"ordered":Ordered}\n'
+        )
+        match = self.discover(
+            "compatible",
+            "--with",
+            "losses/ordered",
+            "--with",
+            "metrics/f1",
+            "--with",
+            "processors/normalize",
+        )
+        self.assertEqual(match["compatible"]["types"], ["score"])
+        self.assertEqual(match["example"]["loss"], "ordered")
+        self.assertEqual(match["example"]["metrics"], ["f1"])
+        self.assertEqual(match["example"]["data"]["processors"], ["normalize"])
+        failed = self.discover(
+            "compatible",
+            "--with",
+            "losses/ordered",
+            "--with",
+            "optimizers/sgd",
+            expected=2,
+        )
+        self.assertIn("conflicts with optimizers/sgd", str(failed["conflicts"]))
+
+    def test_discovery_checks_template_markers_and_label_tables(self):
+        self.components_command("init")
+        (self.component_dir / "templates/independent/plain.jinja").write_text(
+            "{# puzuo\nname: plain\n-#}{{ input.material }}"
+        )
+        (self.component_dir / "labels/binary.json").write_text(
+            json.dumps({"name": "binary", "labels": {"noul": ["F", "T"]}})
+        )
+        blocked = self.discover(
+            "compatible", "--template", "plain", "--type", "choice"
+        )["unavailable"]
+        self.assertIn("question.anchor", blocked["readouts"]["question-last"])
+        self.assertIn("option.end", blocked["readouts"]["candidate-last"])
+        self.assertIn("no answer codes for choice", blocked["labels"]["binary"])
+        self.assertEqual(
+            self.discover("show", "plain")["compatible"]["readouts"],
+            ["attention-pooling", "question-max", "question-mean", "weighted-mean"],
+        )
+        self.assertEqual(
+            self.discover("show", "binary")["compatible"]["types"], ["noul"]
+        )
+        self.assertNotIn(
+            "binary", self.discover("show", "ordinal")["compatible"]["labels"]
+        )
+
+    def test_discovery_fragments_pass_recipe_checks_for_local_qwen3(self):
+        from test_inference import save_tiny_qwen3
+        from puzuo.check import preview
+
+        save_tiny_qwen3(self.root / "base")
+        manifest = self.root / "model.yaml"
+        for group, flag in [("heads", "--head"), ("readouts", "--readout")]:
+            for item in self.discover("list", "--kind", group):
+                with self.subTest(item=item["name"]):
+                    report = self.discover(
+                        "compatible", "--backbone", "qwen3", flag, item["name"]
+                    )
+                    recipe = report["example"]
+                    recipe["backbone"]["path"] = "base"
+                    manifest.write_text(json.dumps(recipe))
+                    checked = preview(manifest, scope="recipe")
+                    self.assertTrue(checked["ok"], checked["conflicts"])
+
+    def test_discovery_matches_qwen3_assembly_for_each_readout_head_and_task(self):
+        from itertools import product
+        from test_inference import save_tiny_qwen3
+        from puzuo.recipe.assembly import compile_recipe
+        from puzuo.recipe.discovery import discover
+
+        base = self.root / "base"
+        save_tiny_qwen3(base)
+        manifest = self.root / "model.yaml"
+        rows = self.discover("list")
+
+        def names(group):
+            return [row["name"] for row in rows if row["group"] == group]
+
+        for reader, head, task in product(
+            names("readouts"), names("heads"), names("types")
+        ):
+            with self.subTest(readout=reader, head=head, task=task):
+                selection = dict(
+                    backbones="qwen3",
+                    attention="causal",
+                    readouts=reader,
+                    heads=head,
+                    types=[task],
+                )
+                recipe = dict(
+                    backbone={"path": "base", "attention": "causal"},
+                    question_layout="joint"
+                    if reader == "question-anchor"
+                    else "independent",
+                    readout=reader,
+                    head=head,
+                    types=[task],
+                )
+                manifest.write_text(json.dumps(recipe))
+                model = load_model(manifest, require_train=False)
+                plan = compile_recipe(model.experiment, base)
+                self.assertEqual(
+                    discover(rows, selection)["ok"], plan.ok, plan.conflicts
+                )
 
     def test_templates_are_selected_by_public_name_and_grouped_by_layout(self):
         self.components_command("new", "template", "my-joint", "--layout", "joint")
@@ -155,7 +376,7 @@ main(['components', 'check'])
                 ),
                 listing,
             )
-            self.assertTrue(all("source" not in row for row in listing))
+            self.assertTrue(all(row["source"] == "bundled" for row in listing))
             copy_dir = self.root / "copy"
             init_components(copy_dir, self.component_dir)
             self.assertEqual(
@@ -297,17 +518,17 @@ main(['components', 'check'])
         self.components_command("init")
         manifest = self.component_dir / "components.yaml"
         baseline = definition(manifest)
-        name = "backbones/qwen3.json"
+        name = "retired/qwen3.json"
         path = self.component_dir / name
         path.parent.mkdir()
         path.write_text(json.dumps({"name": "qwen3"}))
         baseline["files"][name] = {"sha256": file_sha256(path)}
-        baseline["components"]["backbones/qwen3"] = {"source": name}
+        baseline["components"]["retired/qwen3"] = {"source": name}
         manifest.write_text(json.dumps(baseline))
         self.assertIn(name, self.components_command("status"))
         self.components_command("update", "--prune")
         self.assertFalse(path.exists())
-        self.assertNotIn("backbones/qwen3", definition(manifest)["components"])
+        self.assertNotIn("retired/qwen3", definition(manifest)["components"])
 
     def test_update_without_a_baseline_preserves_unverified_files_and_missing_paths(
         self,
@@ -578,7 +799,7 @@ main(['components', 'check'])
         )
         model = load_model(self.root)
         self.assertEqual(model.sources["head"], moved)
-        self.assertNotIn("readout", model.sources)
+        self.assertEqual(model.sources["readout"].name, "pooling.py")
         self.assertIn(str(moved), self.components_command("list", "--kind", "heads"))
         self.components_command("check")
 
@@ -625,7 +846,7 @@ main(['components', 'check'])
             ("./custom.py", "invalid component name"),
             (
                 {"path": "./custom.py", "name": "fast-head"},
-                "use a mapping with name and options",
+                "invalid component options",
             ),
             ("components:fast-head", "invalid component name"),
             ("entrypoint:fast-head", "invalid component name"),
@@ -671,6 +892,10 @@ main(['components', 'check'])
         with self.assertRaisesRegex(ValueError, "missing-head was not found") as error:
             load_model(self.root)
         self.assertIn(f"{broken}: invalid Python component", str(error.exception))
+        names = sorted({item["name"] for item in listed if item["name"]})
+        self.assertIn(
+            f"  Available     {', '.join(names)}", str(error.exception).splitlines()
+        )
         manifest.write_text(json.dumps({**config, "head": "linear"}))
         self.assertEqual(
             load_model(self.root).sources["head"],
@@ -771,7 +996,7 @@ main(['components', 'check'])
                 self.components_command("list", "--kind", group, "--json")
             )
             matching = [row for row in listed if row["name"] == names[field]]
-            self.assertEqual(len(matching), 2)
+            self.assertEqual(len(matching), 1)
             self.assertTrue(
                 all("multiple implementations" in row["error"] for row in matching)
             )
@@ -791,10 +1016,11 @@ main(['components', 'check'])
                 "declare a component name in the file",
                 self.components_command("check", expected=2),
             )
-            with self.assertRaisesRegex(
-                ValueError, "declare a component name in the file"
-            ):
+            self.assertTrue(
                 load_model(recipe)
+                .sources[field]
+                .is_relative_to(catalog.BUNDLED_COMPONENTS)
+            )
             moved.write_bytes(declared)
 
         recipe.write_text("data: {train: train.jsonl}\n")
@@ -817,7 +1043,7 @@ main(['components', 'check'])
             ):
                 load_model(recipe)
 
-        for field in ("profile", "adapter"):
+        for field in ("profile", "unregistered"):
             recipe.write_text(
                 json.dumps(
                     {"backbone": {field: "qwen3"}, "data": {"train": "train.jsonl"}}
@@ -920,7 +1146,8 @@ main(['components', 'check'])
         recipe.write_text("head: local\ncomponents: ./components")
         with self.assertRaisesRegex(ValueError, "remove components from model.yaml"):
             load_model(recipe, require_train=False)
-        self.components_command("new", "readout", "custom", expected=2)
+        self.components_command("new", "readout", "custom")
+        self.assertTrue((self.component_dir / "readouts/custom.py").is_file())
 
     def test_external_jinja_references_require_a_self_contained_template(self):
         self.components_command("new", "template", "local")

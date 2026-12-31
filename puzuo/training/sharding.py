@@ -5,7 +5,6 @@ from functools import partial
 import json
 import os
 from pathlib import Path, PurePosixPath
-from shutil import rmtree
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -20,14 +19,16 @@ from torch.distributed.checkpoint.state_dict import (
 )
 from torch.distributed.fsdp import (
     MixedPrecisionPolicy,
+    CPUOffloadPolicy,
     fully_shard,
     register_fsdp_forward_method,
 )
 
+from ..core.tuning import Lifecycle
 from ..core.backbones import backbone_adapter
 from ..core.heads import build_head, head_config
 from ..formats import CHECKPOINT_FORMAT
-from ..runs.checkpoints import checkpoint_directories, complete_shards
+from ..runs.checkpoints import publish_selection, complete_shards
 
 GIB = 2**30
 INITIAL_CHECKPOINT_WRITE_BYTES_PER_SECOND = GIB
@@ -39,12 +40,27 @@ def use_fsdp(config, world):
         raise ValueError(
             "training.parallelism: fsdp requires a distributed launch with at least two GPUs"
         )
-    return config["backbone_tuning"] == "full" and world > 1 and strategy != "ddp"
+    from ..core.catalog import plugin
+
+    optimizer, _ = plugin("optimizers", "adamw")
+    return (
+        world > 1
+        and getattr(optimizer, "supports_fsdp", True)
+        and (
+            strategy == "fsdp"
+            or (strategy == "auto" and config["backbone_tuning"] == "full")
+        )
+        and getattr(Lifecycle(config["backbone_tuning"]), "supports_fsdp", False)
+    )
 
 
 def full_memory_budget(config, distributed):
     sharded = use_fsdp(config, distributed.world)
-    if config["backbone_tuning"] != "full" or distributed.device.type != "cuda":
+    if (
+        distributed.device.type != "cuda"
+        or config["backbone_tuning"] != "full"
+        or config.get("cpu_offload")
+    ):
         return None
     free, _ = torch.cuda.mem_get_info(distributed.device)
     free += torch.cuda.memory_reserved(
@@ -90,6 +106,8 @@ def shard_decider(decider, config, *, amp=False):
     # Native transformer blocks declare their boundaries. For conditional
     # forwards (paired views, packed recurrent layers), ranks can take different
     # paths through those blocks. Gather at the enclosing decision forward.
+    if getattr(decider.head, "task_scorers", None):
+        decider.head.sharded = True
     backbone = decider.backbone
     block_names = set(getattr(backbone, "_no_split_modules", ()) or ())
     hybrid = set(getattr(backbone.config, "layer_types", None) or ()) - {
@@ -101,18 +119,38 @@ def shard_decider(decider, config, *, amp=False):
         if mixed
         else MixedPrecisionPolicy()
     )
+    offload: dict[str, Any] = (
+        {"offload_policy": CPUOffloadPolicy()} if config.get("cpu_offload") else {}
+    )
     blocks = 0
     if not config["choice_consistency_weight"] and not (
         config["shared_prefix_training"] and hybrid
     ):
         for layer in list(backbone.modules()):
             if type(layer).__name__ in block_names:
-                fully_shard(layer, reshard_after_forward=True, mp_policy=policy)
+                fully_shard(
+                    layer, reshard_after_forward=True, mp_policy=policy, **offload
+                )
                 blocks += 1
     # Keep the root (including the scoring head) in its original precision.
-    fully_shard(decider, reshard_after_forward=True)
+    fully_shard(decider, reshard_after_forward=True, **offload)
     register_fsdp_forward_method(decider, "validation_scores")
     return mixed and blocks > 0
+
+
+def clip_offloaded_grads(parameters, limit, device):
+    """Only FSDP shards reside on the host. Reduce a single scalar over NCCL."""
+    shards = [p.grad.to_local() for p in parameters if p.grad is not None]
+    squared = sum((g.float().norm().square() for g in shards), torch.zeros(()))
+    global_sum = squared.to(device)
+    dist.all_reduce(global_sum)
+    norm = global_sum.sqrt().cpu()
+    if not torch.isfinite(norm):
+        raise RuntimeError("nonfinite gradient norm in CPU-offloaded shards")
+    scale = (limit / (norm + 1e-6)).clamp(max=1.0)
+    for g in shards:
+        g.mul_(scale)
+    return norm
 
 
 def host_memory_available():
@@ -189,9 +227,11 @@ def publish_sharded(pending, path, state, limit):
     (pending / "shards/files.json").write_text(json.dumps(parts, sort_keys=True))
     if state is not None:
         torch.save(state, pending / "training_state.pt")
+    from ..runs.checkpoints import seal
+
+    seal(pending)
     pending.rename(path)
-    for stale in checkpoint_directories(path.parent)[: -max(1, limit)]:
-        rmtree(stale)
+    publish_selection(path, state["progress"] if state else {}, limit)
 
 
 def publish_after_write(written, published: Future[None], publish):

@@ -1,0 +1,256 @@
+{
+  "hardware": "1 x NVIDIA H100 80GB HBM3",
+  "versions": {
+    "torch": "2.11.0",
+    "transformers": "5.12.1",
+    "peft": "0.20.0",
+    "triton": "3.7.1"
+  },
+  "seed": 17,
+  "batch_size": 2,
+  "training": [
+    {
+      "backbone": "bge-small-zh-v1.5",
+      "recipe": "dual-tower",
+      "tuner": "lora",
+      "peak_mib": 121.46,
+      "loss": [
+        0.7167444229125977,
+        0.6660946607589722,
+        0.679706871509552,
+        0.6422451734542847
+      ],
+      "grad_norm": [
+        1.3502037525177002,
+        1.6005947589874268,
+        1.4980285167694092,
+        1.4845563173294067
+      ],
+      "validation_views": 2,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.00018721818923950195
+    },
+    {
+      "backbone": "Qwen2.5-0.5B-Instruct",
+      "recipe": "dual-tower",
+      "tuner": "lora",
+      "peak_mib": 1144.87,
+      "loss": [
+        0.8278432488441467,
+        0.6910256743431091,
+        0.6687746644020081,
+        0.7058080434799194
+      ],
+      "grad_norm": [
+        2.010986804962158,
+        3.3037633895874023,
+        3.0966062545776367,
+        2.717074155807495
+      ],
+      "validation_views": 2,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0018418431282043457
+    },
+    {
+      "backbone": "Qwen3-0.6B",
+      "recipe": "dual-tower",
+      "tuner": "lora",
+      "peak_mib": 1359.99,
+      "loss": [
+        0.7312644720077515,
+        0.7394616603851318,
+        0.7028453350067139,
+        0.7145378589630127
+      ],
+      "grad_norm": [
+        1.0355690717697144,
+        0.9340195059776306,
+        1.243857979774475,
+        0.8351262807846069
+      ],
+      "validation_views": 2,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.00030112266540527344
+    },
+    {
+      "backbone": "Qwen3.5-2B",
+      "recipe": "dual-tower",
+      "tuner": "lora",
+      "peak_mib": 3984.13,
+      "loss": [
+        0.8540137410163879,
+        0.8470281362533569,
+        0.8317074775695801,
+        0.8131344318389893
+      ],
+      "grad_norm": [
+        0.5665416717529297,
+        0.6289446949958801,
+        0.7689810395240784,
+        0.8275824785232544
+      ],
+      "validation_views": 2,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0007888674736022949
+    },
+    {
+      "backbone": "Qwen3-0.6B + Qwen3-1.7B",
+      "recipe": "cross-model",
+      "tuner": "lora",
+      "peak_mib": 4661.8,
+      "loss": [
+        1.0748450756072998,
+        1.489133596420288,
+        1.4465925693511963,
+        1.2159514427185059
+      ],
+      "grad_norm": [
+        20.967241287231445,
+        18.538843154907227,
+        27.296894073486328,
+        13.615960121154785
+      ],
+      "validation_views": 3,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0027237534523010254
+    },
+    {
+      "backbone": "Qwen3-0.6B input embeddings",
+      "recipe": "hybrid",
+      "tuner": "frozen",
+      "peak_mib": 1213.13,
+      "loss": [
+        0.8771674036979675,
+        1.246581792831421,
+        0.8332001566886902,
+        1.377762794494629
+      ],
+      "grad_norm": [
+        1.8134907484054565,
+        4.474094867706299,
+        6.174103736877441,
+        7.7881598472595215
+      ],
+      "validation_views": 3,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0
+    },
+    {
+      "backbone": "Qwen4-35B-A3B extracted token table",
+      "recipe": "hybrid",
+      "tuner": "frozen",
+      "peak_mib": 1047.68,
+      "loss": [
+        0.9707363247871399,
+        1.1314873695373535,
+        1.04693603515625,
+        1.1064752340316772
+      ],
+      "grad_norm": [
+        6.620532035827637,
+        10.24909782409668,
+        14.044377326965332,
+        12.149223327636719
+      ],
+      "validation_views": 3,
+      "export_verified": true,
+      "min_answer_agreement": 1.0,
+      "max_probability_drift": 0.0
+    }
+  ],
+  "resume": {
+    "model": "Qwen4-35B-A3B extracted token table",
+    "recipe": "hybrid",
+    "steps": 40,
+    "resume_step": 16,
+    "max_loss_difference": 0.0,
+    "resumed_sha256": "3d17cceb063d7a9f4684bd022fc6b6a6d3b49e65ef6645214408ef4b650a82af",
+    "continuous_sha256": "3d17cceb063d7a9f4684bd022fc6b6a6d3b49e65ef6645214408ef4b650a82af"
+  },
+  "microbenchmark": {
+    "model": "Qwen3-0.6B",
+    "warmup": 6,
+    "before": [
+      {
+        "recipe": "dual-tower",
+        "stream_length": 32,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 44.745,
+        "peak_delta_mib": 8.06,
+        "output_sum": 6.96804666519165
+      },
+      {
+        "recipe": "dual-tower",
+        "stream_length": 128,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 46.065,
+        "peak_delta_mib": 32.22,
+        "output_sum": 7.423171043395996
+      },
+      {
+        "recipe": "hybrid",
+        "stream_length": 32,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 55.831,
+        "peak_delta_mib": 23.55,
+        "output_sum": 115.66519165039062
+      },
+      {
+        "recipe": "hybrid",
+        "stream_length": 128,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 141.271,
+        "peak_delta_mib": 93.63,
+        "output_sum": 89.87959289550781
+      }
+    ],
+    "after": [
+      {
+        "recipe": "dual-tower",
+        "stream_length": 32,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 21.586,
+        "peak_delta_mib": 13.1,
+        "output_sum": 6.96804666519165
+      },
+      {
+        "recipe": "dual-tower",
+        "stream_length": 128,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 21.577,
+        "peak_delta_mib": 52.38,
+        "output_sum": 7.423171043395996
+      },
+      {
+        "recipe": "hybrid",
+        "stream_length": 32,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 26.128,
+        "peak_delta_mib": 19.0,
+        "output_sum": 115.66519165039062
+      },
+      {
+        "recipe": "hybrid",
+        "stream_length": 128,
+        "batch": 8,
+        "steps": 35,
+        "median_ms": 35.0,
+        "peak_delta_mib": 75.01,
+        "output_sum": 89.87959289550781
+      }
+    ]
+  }
+}

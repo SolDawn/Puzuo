@@ -1,17 +1,15 @@
 """Persist and restore state at completed optimizer steps."""
 
 import random
-from shutil import rmtree
 
 import torch
 import torch.distributed as dist
-from peft import get_peft_model_state_dict, set_peft_model_state_dict
-from safetensors.torch import load_file, load_model
+from ..core.tuning import Lifecycle
 
 from ..artifacts.adapter import save_checkpoint_model
 from ..artifacts.head import load_head
 from ..formats import CHECKPOINT_FORMAT
-from ..runs.checkpoints import checkpoint_directories
+from ..runs.checkpoints import publish_selection
 
 RUN_CONTROLS = {
     "epochs",
@@ -33,7 +31,7 @@ def gather_rng(device, rank, world):
     }
     if world == 1:
         return [state]
-    states = [None] * world if rank == 0 else None
+    states: list[dict | None] | None = [None] * world if rank == 0 else None
     dist.gather_object(state, states, dst=0)
     return states
 
@@ -49,6 +47,9 @@ def read_checkpoint(directory):
     path = directory / "training_state.pt"
     if not path.is_file():
         raise ValueError(f"{directory} has no resumable training state")
+    from ..runs.checkpoints import verify_files
+
+    verify_files(directory, require_state=True)
     state = torch.load(path, map_location="cpu", weights_only=True)
     if state.get("format") != CHECKPOINT_FORMAT:
         raise ValueError(f"{directory}: unsupported training checkpoint format")
@@ -67,15 +68,7 @@ def check_checkpoint_identity(directory, state, identity):
 
 def restore_checkpoint(directory, state, model, head, optimizer, scheduler):
     tuning = state["identity"]["training_settings"]["backbone_tuning"]
-    if tuning == "full":
-        load_model(model, directory / "backbone.safetensors")
-    elif tuning == "lora":
-        weights = load_file(directory / "adapter_model.safetensors")
-        if weights.keys() != get_peft_model_state_dict(model).keys():
-            raise ValueError(
-                f"{directory}: checkpoint LoRA weights do not match the model"
-            )
-        set_peft_model_state_dict(model, weights)
+    Lifecycle(tuning).call("resume", model, directory)
     load_head(directory, head)
     optimizer.load_state_dict(state["optimizer"])
     if scheduler is not None:
@@ -98,5 +91,4 @@ def save_checkpoint(
             "rng": rng,
         }
     save_checkpoint_model(path, model, head, training_state=state, tuning=tuning)
-    for stale in checkpoint_directories(path.parent)[: -max(1, limit)]:
-        rmtree(stale)
+    publish_selection(path, progress, limit)

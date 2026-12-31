@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: mixed-decisions
+types: [multilabel, regression, ranking]
+data:
+  train: train.jsonl
+  validation: validation.jsonl
+  preprocess_workers: 2
+  sampler: online-hard
+projector: [rmsnorm]
+heads:
+  multilabel: linear
+  regression: {name: mlp, hidden_size: 32}
+  ranking: linear
+task_losses:
+  multilabel: [bce, {name: dice, weight: 0.2}]
+  regression: huber
+  ranking: pairwise-ranking
+training:
+  batch_size: 3
+  epochs: 2
+  gradient_accumulation: 1

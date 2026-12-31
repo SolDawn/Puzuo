@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: binary-classification
+tasks:
+- noul
+data:
+  train: train.jsonl
+  validation: validation.jsonl

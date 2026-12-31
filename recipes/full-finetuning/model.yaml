@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: full-finetuning
+tuner: full
+training:
+  batch_size: 1
+  gradient_checkpointing: true

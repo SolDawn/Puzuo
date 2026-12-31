@@ -1,0 +1,2 @@
+{"state": {"query": "change email", "document": "Edit your profile email."}, "questions": {"relevant": {"type": "matching", "criteria": "The document addresses the query."}}, "targets": {"relevant": true}}
+{"state": {"query": "change email", "document": "Track your parcel."}, "questions": {"relevant": {"type": "matching", "criteria": "The document addresses the query."}}, "targets": {"relevant": false}}

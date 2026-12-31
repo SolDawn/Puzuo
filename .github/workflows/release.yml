@@ -1,0 +1,64 @@
+name: Publish Puzuo
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    # Downstream jobs require this check to succeed.
+    if: >-
+      github.repository == 'SolDawn/Puzuo' &&
+      github.event.repository.private == false &&
+      github.event.release.draft == false &&
+      github.event.release.prerelease == false &&
+      startsWith(github.event.release.tag_name, 'v')
+    uses: ./.github/workflows/ci.yml
+  package:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build and validate distributions against the release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+          from puzuo import __version__
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", __version__):
+              raise SystemExit("Expected a stable X.Y.Z package version")
+          if os.environ["RELEASE_TAG"] != "v" + __version__:
+              raise SystemExit("The release tag must equal v plus the package version")
+          expected = {f"puzuo-{__version__}{suffix}" for suffix in ("-py3-none-any.whl", ".tar.gz")}
+          if {p.name for p in Path("dist").iterdir()} != expected:
+              raise SystemExit("Unexpected distribution files")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

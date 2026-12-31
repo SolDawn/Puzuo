@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="356" viewBox="0 0 960 356" role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">Reusing a prefix across three independent questions</title>
+  <desc id="desc">Each question sees the same document and its own suffix only. In the H100 long-input benchmark, 9 views required 4,203 forward tokens without sharing and 1,569 with sharing.</desc>
+  <style>
+    text { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "Liberation Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif} .code { font-family: Consolas, "Liberation Mono", monospace }
+    @media (prefers-color-scheme: dark) {
+      [fill="#506079"] { fill: #b4c2da; }
+      [fill="#151b27"] { fill: #eff4ff; }
+      [fill="#2055d8"] { fill: #91b4ff; }
+      [stroke="#2055d8"] { stroke: #91b4ff; }
+      [fill="#3157aa"] { fill: #a2bcff; }
+      [fill="#534bc0"] { fill: #bdbaff; }
+      [fill="#f7f9fd"] { fill: #101621; }
+      [stroke="#d2dced"] { stroke: #324059; }
+      [stroke="#dbe3f0"] { stroke: #364862; }
+      [fill="#dfebff"] { fill: #19325a; }
+      [fill="#e6edfc"] { fill: #1d3056; }
+      [fill="#eeecff"] { fill: #2a2855; }
+      [fill="#dbe8ff"] { fill: #192c49; }
+      [fill="white"] { fill: #101621; }
+    }
+  </style>
+  <rect x=".5" y=".5" width="959" height="355" rx="18" fill="#f7f9fd" stroke="#dbe3f0"/>
+  <text x="32" y="46" font-size="24" fill="#151b27" font-weight="600" text-anchor="start">Separate prompts</text>
+  <text x="519" y="46" font-size="24" fill="#151b27" font-weight="600" text-anchor="start">Shared prefix</text>
+  <path d="M480 29V233" fill="none" stroke="#d2dced" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M744 151H779M789 96H782Q772 96 772 106V196Q772 206 782 206H789M772 151H789" fill="none" stroke="#2055d8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="519" y="130" width="226" height="42" rx="6" fill="#2055d8" stroke="none"/>
+  <text x="632" y="158" font-size="20" fill="white" font-weight="600" text-anchor="middle">Document</text>
+  <rect x="32" y="75" width="269" height="42" rx="6" fill="#2055d8" stroke="none"/>
+  <text x="166" y="103" font-size="20" fill="white" font-weight="500" text-anchor="middle">Document</text>
+  <rect x="307" y="75" width="139" height="42" rx="6" fill="#dfebff" stroke="none"/>
+  <text x="376" y="103" font-size="19" fill="#2055d8" font-weight="600" text-anchor="middle">Review?</text>
+  <rect x="789" y="75" width="139" height="42" rx="6" fill="#dfebff" stroke="none"/>
+  <text x="858" y="103" font-size="19" fill="#2055d8" font-weight="600" text-anchor="middle">Review?</text>
+  <rect x="32" y="130" width="269" height="42" rx="6" fill="#dbe8ff" stroke="none"/>
+  <text x="166" y="158" font-size="20" fill="#2055d8" font-weight="500" text-anchor="middle">Document</text>
+  <rect x="307" y="130" width="139" height="42" rx="6" fill="#e6edfc" stroke="none"/>
+  <text x="376" y="158" font-size="19" fill="#3157aa" font-weight="600" text-anchor="middle">Action?</text>
+  <rect x="789" y="130" width="139" height="42" rx="6" fill="#e6edfc" stroke="none"/>
+  <text x="858" y="158" font-size="19" fill="#3157aa" font-weight="600" text-anchor="middle">Action?</text>
+  <rect x="32" y="185" width="269" height="42" rx="6" fill="#dbe8ff" stroke="none"/>
+  <text x="166" y="213" font-size="20" fill="#2055d8" font-weight="500" text-anchor="middle">Document</text>
+  <rect x="307" y="185" width="139" height="42" rx="6" fill="#eeecff" stroke="none"/>
+  <text x="376" y="213" font-size="19" fill="#534bc0" font-weight="600" text-anchor="middle">Urgency?</text>
+  <rect x="789" y="185" width="139" height="42" rx="6" fill="#eeecff" stroke="none"/>
+  <text x="858" y="213" font-size="19" fill="#534bc0" font-weight="600" text-anchor="middle">Urgency?</text>
+  <path d="M32 256H928" fill="none" stroke="#d2dced" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="32" y="296" font-size="21" fill="#151b27" font-weight="600" text-anchor="start">Forward tokens</text>
+  <text x="32" y="328" font-size="17" fill="#506079" font-weight="400" text-anchor="start">H100  ·  long input  ·  9 views</text>
+  <text x="409" y="295" font-size="17" fill="#506079" font-weight="500" text-anchor="end">Separate</text>
+  <rect x="425" y="280" width="402" height="18" rx="3" fill="#8194b5" stroke="none"/>
+  <text x="842" y="296" font-size="21" fill="#151b27" font-weight="600" text-anchor="start">4,203</text>
+  <text x="409" y="329" font-size="17" fill="#506079" font-weight="500" text-anchor="end">Shared</text>
+  <rect x="425" y="314" width="150" height="18" rx="3" fill="#2055d8" stroke="none"/>
+  <text x="590" y="330" font-size="21" fill="#151b27" font-weight="600" text-anchor="start">1,569</text>
+</svg>

@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: gated-fusion
+tuner: frozen
+network:
+  inputs:
+    - {id: text, source: prompt, encoder: embedding}
+  nodes:
+    - {id: tokens, from: text, block: {name: project, width: 64}}
+    - {id: local, from: tokens, block: {name: conv1d, kernel: 5, depthwise: true}}
+    - {id: global, from: tokens, block: {name: gqa, heads: 4, kv_heads: 2}}
+    - {id: fused, from: [local, global], block: gated-fusion}
+    - {id: result, from: fused, block: {name: swiglu, hidden: 128}}
+  output: result
+readout: question-mean
+head: {name: mlp, hidden_size: 32}
+training:
+  batch_size: 2
+  gradient_accumulation: 1

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../puzuo/schemas/model.schema.json
+extends: ../example/model.yaml
+name: assembly
+features:
+  layers: [-1, -2]
+  fusion: weighted-sum
+readout: attention-pooling
+projector:
+  - {name: linear, output_size: 128}
+  - rmsnorm
+  - {name: residual, hidden_size: 64}
+heads:
+  choice: {name: mlp, hidden_size: 64}
+  score: ordinal
+  noul: linear
+task_losses:
+  choice: {name: focal, gamma: 2}
+tuner:
+  name: lora
+  layers: {last: 2}
+  target_modules: [q_proj, v_proj]
+  rank: 4
+  rank_pattern: {q_proj: 8}
+  alpha_pattern: {q_proj: 16}
+  lr_pattern: {v_proj: 1e-4}
+training:
+  batch_size: 2
+  gradient_accumulation: 1

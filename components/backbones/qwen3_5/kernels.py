@@ -36,28 +36,9 @@ require_kernels()
 
 def use_cpu_kernels(model):
     """Transformers selects optional FLA kernels by host capability at construction."""
-    legacy_update = getattr(kernels, "torch_causal_conv1d_update", None)
-    if legacy_update is None:
-        # New Transformers dispatches optional kernels at call time and keeps its CPU fallbacks.
-        return
-    decoder = model.get_base_model() if hasattr(model, "peft_config") else model
-    if getattr(decoder, "_puzuo_cpu_kernels", False):
-        return
-    for layer in decoder.layers:
-        delta = getattr(layer, "linear_attn", None)
-        if delta is None:
-            continue
-        delta.causal_conv1d_fn = None
-        delta.causal_conv1d_update = legacy_update
-        delta.chunk_gated_delta_rule = kernels.torch_chunk_gated_delta_rule
-        delta.recurrent_gated_delta_rule = kernels.torch_recurrent_gated_delta_rule
-        if not isinstance(delta.norm, kernels.Qwen3_5RMSNormGated):
-            norm = kernels.Qwen3_5RMSNormGated(
-                delta.head_v_dim, eps=delta.layer_norm_epsilon
-            )
-            norm.weight = delta.norm.to(device="cpu").weight
-            delta.norm = norm.train(delta.norm.training)
-    decoder._puzuo_cpu_kernels = True
+    from puzuo.core.backbones import cpu_delta_kernels
+
+    cpu_delta_kernels(model, kernels, kernels.Qwen3_5RMSNormGated)
 
 
 def branch_lengths(packed):
@@ -139,7 +120,7 @@ def packed_delta_layer(layer, hidden, *, lengths):
     return hidden + layer.mlp(layer.post_attention_layernorm(hidden))
 
 
-def hidden_states(model, inputs, padding_mask, packed):
+def hidden_states(model, inputs, padding_mask, packed, layers=()):
     """Route mask and branch state separately for the decoder's two layer types."""
     # PEFT installs LoRA in the decoder modules, which are also used by this forward.
     decoder = model.get_base_model() if hasattr(model, "peft_config") else model
@@ -151,7 +132,10 @@ def hidden_states(model, inputs, padding_mask, packed):
         )
     rotary = decoder.rotary_emb(hidden, positions)
     lengths = branch_lengths(packed) if packed is not None else None
-    for layer, kind in zip(decoder.layers, decoder.config.layer_types, strict=True):
+    selected = {}
+    for index, (layer, kind) in enumerate(
+        zip(decoder.layers, decoder.config.layer_types, strict=True)
+    ):
         if kind == "linear_attention" and lengths is not None:
             run_layer = partial(packed_delta_layer, layer, lengths=lengths)
             hidden = (
@@ -169,4 +153,10 @@ def hidden_states(model, inputs, padding_mask, packed):
                 position_ids=positions,
                 attention_mask=mask,
             )
+        if index in layers:
+            selected[index] = (
+                hidden if index + 1 < len(decoder.layers) else decoder.norm(hidden)
+            )
+    if layers:
+        return [selected[index] for index in layers]
     return decoder.norm(hidden)
